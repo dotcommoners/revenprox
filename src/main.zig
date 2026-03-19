@@ -1,0 +1,46 @@
+const std = @import("std");
+const ConfigManager = @import("config.zig").ConfigManager;
+
+// Main application entry point
+pub fn main() anyerror!void {
+    // Initialize allocator
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+
+    // Initialize configuration manager
+    var config_manager = ConfigManager.init(allocator);
+    
+    // Load configuration
+    try config_manager.loadFromFile("config/proxy.yaml");
+    
+    // Validate configuration
+    try config_manager.validate();
+    
+    // Print a message to verify our configuration system works
+    std.debug.print("SSE Proxy System - Configuration loaded successfully\n", .{});
+    std.debug.print("Log level: {s}\n", .{@tagName(config_manager.config.log_level)});
+    std.debug.print("HTTP bind address: {s}\n", .{config_manager.config.http.bind_address});
+    
+    // TODO: Initialize all other components
+    // TODO: Start main event loop
+}
+
+// Simple test to verify our testing framework works
+test "basic functionality" {
+    try std.testing.expect(true);
+}
+
+// Test for configuration manager
+test "config manager initialization" {
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+    
+    var config_manager = ConfigManager.init(allocator);
+    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.validate();
+    
+    try std.testing.expect(config_manager.config.log_level == .info);
+    try std.testing.expect(std.mem.eql(u8, config_manager.config.http.bind_address, "0.0.0.0:8080"));
+}
