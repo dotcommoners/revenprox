@@ -1,5 +1,6 @@
 const std = @import("std");
 const ConfigManager = @import("config.zig").ConfigManager;
+const HTTPServer = @import("http_server.zig").HTTPServer;
 
 // Main application entry point
 pub fn main() anyerror!void {
@@ -22,6 +23,18 @@ pub fn main() anyerror!void {
     std.debug.print("SSE Proxy System - Configuration loaded successfully\n", .{});
     std.debug.print("Log level: {s}\n", .{@tagName(config_manager.config.log_level)});
     std.debug.print("HTTP bind address: {s}\n", .{config_manager.config.http.bind_address});
+    
+    // Initialize HTTP server
+    var http_server = HTTPServer.init(allocator, config_manager);
+    
+    // Start the HTTP server
+    try http_server.start();
+    
+    // Keep the server running for a short time to test
+    std.posix.nanosleep(5, 0); // 5 seconds
+    
+    // Stop the HTTP server
+    try http_server.stop();
     
     // TODO: Initialize all other components
     // TODO: Start main event loop
