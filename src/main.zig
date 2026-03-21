@@ -10,6 +10,7 @@ pub fn main() anyerror!void {
 
     // Initialize configuration manager
     var config_manager = ConfigManager.init(allocator);
+    defer config_manager.deinit();
     
     // Load configuration
     try config_manager.loadFromFile("config/proxy.yaml");
@@ -38,6 +39,8 @@ test "config manager initialization" {
     const allocator = gpa.allocator();
     
     var config_manager = ConfigManager.init(allocator);
+    defer config_manager.deinit();
+    
     try config_manager.loadFromFile("config/proxy.yaml");
     try config_manager.validate();
     
