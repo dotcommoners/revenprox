@@ -1,6 +1,7 @@
 const std = @import("std");
 const ConfigManager = @import("config.zig").ConfigManager;
 const HTTPServer = @import("http_server.zig").HTTPServer;
+const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
 
 // Main application entry point
 pub fn main() anyerror!void {
@@ -24,8 +25,12 @@ pub fn main() anyerror!void {
     std.debug.print("Log level: {s}\n", .{@tagName(config_manager.config.log_level)});
     std.debug.print("HTTP bind address: {s}\n", .{config_manager.config.http.bind_address});
     
+    // Initialize connection pool
+    var connection_pool = ConnectionPool.init(allocator);
+    defer connection_pool.deinit();
+    
     // Initialize HTTP server
-    var http_server = HTTPServer.init(allocator, config_manager);
+    var http_server = HTTPServer.init(allocator, config_manager, &connection_pool);
     
     // Start the HTTP server
     try http_server.start();

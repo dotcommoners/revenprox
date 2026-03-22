@@ -1,5 +1,6 @@
 const std = @import("std");
 const ConfigManager = @import("config.zig").ConfigManager;
+const ConnectionPool = @import("connection_pool.zig");
 
 // HTTPRequest represents an incoming HTTP request
 pub const HTTPRequest = struct {
@@ -21,12 +22,14 @@ pub const HTTPServer = struct {
     config: ConfigManager,
     allocator: std.mem.Allocator,
     server: ?std.net.Server = null,
+    connection_pool: ?*ConnectionPool.ConnectionPool = null,
     running: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, config: ConfigManager) HTTPServer {
+    pub fn init(allocator: std.mem.Allocator, config: ConfigManager, conn_pool: *ConnectionPool.ConnectionPool) HTTPServer {
         return HTTPServer{
             .allocator = allocator,
             .config = config,
+            .connection_pool = conn_pool,
         };
     }
 
@@ -84,7 +87,7 @@ pub const HTTPServer = struct {
     }
 
     // Broadcast a message to a specific connection
-    pub fn broadcastToConnection(self: *HTTPServer, conn_id: u64, event: SSEEvent) !void {
+    pub fn broadcastToConnection(self: *HTTPServer, conn_id: ConnectionPool.ConnectionId, event: SSEEvent) !void {
         _ = self;
         _ = conn_id;
         _ = event;
