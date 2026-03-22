@@ -2,6 +2,7 @@ const std = @import("std");
 const ConfigManager = @import("config.zig").ConfigManager;
 const HTTPServer = @import("http_server.zig").HTTPServer;
 const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
+const JWTVerifier = @import("jwt_verifier.zig").JWTVerifier;
 
 // Main application entry point
 pub fn main() anyerror!void {
@@ -28,6 +29,10 @@ pub fn main() anyerror!void {
     // Initialize connection pool
     var connection_pool = ConnectionPool.init(allocator);
     defer connection_pool.deinit();
+    
+    // Initialize JWT verifier
+    var jwt_verifier = JWTVerifier.init(allocator, config_manager);
+    defer jwt_verifier.deinit();
     
     // Initialize HTTP server
     var http_server = HTTPServer.init(allocator, config_manager, &connection_pool);
