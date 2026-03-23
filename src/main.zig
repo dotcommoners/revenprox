@@ -4,6 +4,7 @@ const HTTPServer = @import("http_server.zig").HTTPServer;
 const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
 const JWTVerifier = @import("jwt_verifier.zig").JWTVerifier;
 const TopicRouter = @import("topic_router.zig").TopicRouter;
+const DistributedState = @import("distributed_state.zig").DistributedState;
 
 // Main application entry point
 pub fn main() anyerror!void {
@@ -38,6 +39,10 @@ pub fn main() anyerror!void {
     // Initialize topic router
     var topic_router = TopicRouter.init(allocator, config_manager);
     defer topic_router.deinit();
+    
+    // Initialize distributed state manager
+    var distributed_state = DistributedState.init(allocator, config_manager);
+    defer distributed_state.deinit();
     
     // Initialize HTTP server
     var http_server = HTTPServer.init(allocator, config_manager, &connection_pool);
