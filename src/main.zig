@@ -3,6 +3,7 @@ const ConfigManager = @import("config.zig").ConfigManager;
 const HTTPServer = @import("http_server.zig").HTTPServer;
 const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
 const JWTVerifier = @import("jwt_verifier.zig").JWTVerifier;
+const TopicRouter = @import("topic_router.zig").TopicRouter;
 
 // Main application entry point
 pub fn main() anyerror!void {
@@ -34,8 +35,15 @@ pub fn main() anyerror!void {
     var jwt_verifier = JWTVerifier.init(allocator, config_manager);
     defer jwt_verifier.deinit();
     
+    // Initialize topic router
+    var topic_router = TopicRouter.init(allocator, config_manager);
+    defer topic_router.deinit();
+    
     // Initialize HTTP server
     var http_server = HTTPServer.init(allocator, config_manager, &connection_pool);
+    
+    // Start the topic router
+    try topic_router.start();
     
     // Start the HTTP server
     try http_server.start();
@@ -45,6 +53,9 @@ pub fn main() anyerror!void {
     
     // Stop the HTTP server
     try http_server.stop();
+    
+    // Stop the topic router
+    try topic_router.stop();
     
     // TODO: Initialize all other components
     // TODO: Start main event loop
