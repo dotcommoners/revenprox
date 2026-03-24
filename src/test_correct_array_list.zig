@@ -5,8 +5,8 @@ pub fn main() !void {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    // Test ArrayList usage - correct way using init function
-    var list = std.ArrayList(i32){};
+    // Test correct ArrayList initialization using .empty
+    var list: std.ArrayList(i32) = .empty;
     defer list.deinit(allocator);
 
     // Add some items

@@ -4,8 +4,6 @@ const HTTPServer = @import("http_server.zig").HTTPServer;
 const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
 const JWTVerifier = @import("jwt_verifier.zig").JWTVerifier;
 const TopicRouter = @import("topic_router.zig").TopicRouter;
-const DistributedState = @import("distributed_state.zig").DistributedState;
-const MetricsCollector = @import("metrics.zig").MetricsCollector;
 
 // Main application entry point
 pub fn main() anyerror!void {
@@ -30,7 +28,7 @@ pub fn main() anyerror!void {
     std.debug.print("HTTP bind address: {s}\n", .{config_manager.config.http.bind_address});
     
     // Initialize connection pool
-    var connection_pool = ConnectionPool.init(allocator);
+    var connection_pool = ConnectionPool.init(allocator, config_manager);
     defer connection_pool.deinit();
     
     // Initialize JWT verifier
@@ -39,24 +37,10 @@ pub fn main() anyerror!void {
     
     // Initialize topic router
     var topic_router = TopicRouter.init(allocator, config_manager);
-    defer topic_router.deinit();
-    
-    // Initialize distributed state manager
-    var distributed_state = DistributedState.init(allocator, config_manager);
-    defer distributed_state.deinit();
-    
-    // Initialize metrics collector
-    var metrics_collector = MetricsCollector.init(allocator, config_manager);
-    defer metrics_collector.deinit();
+    // No need to deinit TopicRouter as it doesn't allocate any memory that needs cleanup
     
     // Initialize HTTP server
     var http_server = HTTPServer.init(allocator, config_manager, &connection_pool);
-    
-    // Start the metrics collector
-    try metrics_collector.start();
-    
-    // Start the distributed state manager
-    try distributed_state.start();
     
     // Start the topic router
     try topic_router.start();
@@ -72,12 +56,6 @@ pub fn main() anyerror!void {
     
     // Stop the topic router
     try topic_router.stop();
-    
-    // Stop the distributed state manager
-    try distributed_state.stop();
-    
-    // Stop the metrics collector
-    try metrics_collector.stop();
     
     // TODO: Initialize all other components
     // TODO: Start main event loop
