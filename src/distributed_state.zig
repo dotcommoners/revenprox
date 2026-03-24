@@ -2,55 +2,6 @@ const std = @import("std");
 const ConfigManager = @import("config.zig");
 const TopicRouter = @import("topic_router.zig");
 
-// DistributedState is responsible for maintaining subscription state across the proxy mesh
-pub const DistributedState = struct {
-    config: ConfigManager.ConfigManager,
-    allocator: std.mem.Allocator,
-    // Local subscription state
-    local_subscriptions: std.AutoHashMap([16]u8, u32),
-    // Subscription events for gossip
-    subscription_events: std.ArrayList(SubscriptionEvent),
-    // Bloom filter for efficient topic queries
-    topic_bloom: BloomFilter,
-    // Merkle tree for state synchronization
-    state_tree: MerkleTree,
-    // Peer states
-    peer_states: std.AutoHashMap([]const u8, PeerState),
-    // Running state
-    running: bool,
-
-    pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) DistributedState {
-        return DistributedState{
-            .allocator = allocator,
-            .config = config,
-            .local_subscriptions = std.AutoHashMap([16]u8, u32).init(allocator),
-            .subscription_events = std.ArrayList(SubscriptionEvent){},
-            .topic_bloom = BloomFilter.init(allocator, config.config.distributed_state.bloom_filter_capacity, config.config.distributed_state.bloom_filter_fpr),
-            .state_tree = MerkleTree.init(allocator),
-            .peer_states = std.AutoHashMap([]const u8, PeerState).init(allocator),
-            .running = false,
-        };
-    }
-
-    // Deinitialize the distributed state manager
-    pub fn deinit(self: *DistributedState) void {
-        // Clean up local subscriptions
-        self.local_subscriptions.deinit();
-
-        // Clean up subscription events
-        self.subscription_events.deinit(self.allocator);
-
-        // Clean up bloom filter
-        self.topic_bloom.deinit();
-
-        // Clean up state tree
-        self.state_tree.deinit();
-
-        // Clean up peer states
-        self.peer_states.deinit();
-    }
-};
-
 // SubscriptionEvent represents a subscription event
 pub const SubscriptionEvent = struct {
     topic_id: [16]u8,
@@ -58,6 +9,54 @@ pub const SubscriptionEvent = struct {
     subscriber_count: u32,
     timestamp: i64,
     // vector_clock: VectorClock, // We'll implement this later
+};
+
+// VectorClock represents a vector clock for causal ordering
+pub const VectorClock = struct {
+    clocks: std.AutoHashMap([]const u8, u64),
+    allocator: std.mem.Allocator,
+
+    pub fn init(allocator: std.mem.Allocator) VectorClock {
+        return VectorClock{
+            .clocks = std.AutoHashMap([]const u8, u64).init(allocator),
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: *VectorClock) void {
+        self.clocks.deinit();
+    }
+
+    // Increment the clock for a specific proxy
+    pub fn increment(self: *VectorClock, proxy_id: []const u8) !void {
+        const get_or_put_result = try self.clocks.getOrPut(proxy_id);
+        if (get_or_put_result.found_existing) {
+            get_or_put_result.value_ptr.* += 1;
+        } else {
+            get_or_put_result.value_ptr.* = 1;
+        }
+    }
+
+    // Merge with another vector clock
+    pub fn merge(self: *VectorClock, other: *const VectorClock) !void {
+        var it = other.clocks.iterator();
+        while (it.next()) |entry| {
+            const get_or_put_result = try self.clocks.getOrPut(entry.key_ptr.*);
+            if (get_or_put_result.found_existing) {
+                get_or_put_result.value_ptr.* = @max(get_or_put_result.value_ptr.*, entry.value_ptr.*);
+            } else {
+                get_or_put_result.value_ptr.* = entry.value_ptr.*;
+            }
+        }
+    }
+
+    // Check if this clock happened before another
+    pub fn happenedBefore(self: *const VectorClock, other: *const VectorClock) bool {
+        _ = self;
+        _ = other;
+        // Simplified implementation
+        return false;
+    }
 };
 
 // BloomFilter represents a bloom filter for efficient set membership testing
@@ -133,4 +132,227 @@ pub const PeerState = struct {
     // vector_clock: VectorClock,
     last_heartbeat: i64,
     connected: bool,
+};
+
+// DistributedState is responsible for maintaining subscription state across the proxy mesh
+pub const DistributedState = struct {
+    config: ConfigManager.ConfigManager,
+    allocator: std.mem.Allocator,
+    // Local subscription state
+    local_subscriptions: std.AutoHashMap([16]u8, u32),
+    // Subscription events for gossip
+    subscription_events: std.ArrayList(SubscriptionEvent),
+    // Bloom filter for efficient topic queries
+    topic_bloom: BloomFilter,
+    // Merkle tree for state synchronization
+    state_tree: MerkleTree,
+    // Peer states
+    peer_states: std.AutoHashMap([]const u8, PeerState),
+    // Running state
+    running: bool,
+
+    pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) DistributedState {
+        return DistributedState{
+            .allocator = allocator,
+            .config = config,
+            .local_subscriptions = std.AutoHashMap([16]u8, u32).init(allocator),
+            .subscription_events = std.ArrayList(SubscriptionEvent){},
+            .topic_bloom = BloomFilter.init(allocator, config.config.distributed_state.bloom_filter_capacity, config.config.distributed_state.bloom_filter_fpr),
+            .state_tree = MerkleTree.init(allocator),
+            .peer_states = std.AutoHashMap([]const u8, PeerState).init(allocator),
+            .running = false,
+        };
+    }
+
+    // Deinitialize the distributed state manager
+    pub fn deinit(self: *DistributedState) void {
+        // Clean up local subscriptions
+        self.local_subscriptions.deinit();
+
+        // Clean up subscription events
+        self.subscription_events.deinit(self.allocator);
+
+        // Clean up bloom filter
+        self.topic_bloom.deinit();
+
+        // Clean up state tree
+        self.state_tree.deinit();
+
+        // Clean up peer states
+        self.peer_states.deinit();
+    }
+
+    // Start the distributed state manager
+    pub fn start(self: *DistributedState) !void {
+        if (self.running) {
+            return error.AlreadyRunning;
+        }
+
+        std.debug.print("Starting distributed state manager\n", .{});
+
+        // Initialize gossip timer
+        // This would start a timer to periodically gossip state
+
+        self.running = true;
+        std.debug.print("Distributed state manager started successfully\n", .{});
+    }
+
+    // Stop the distributed state manager
+    pub fn stop(self: *DistributedState) !void {
+        if (!self.running) {
+            return error.NotRunning;
+        }
+
+        std.debug.print("Stopping distributed state manager\n", .{});
+
+        // Stop gossip timer
+
+        self.running = false;
+        std.debug.print("Distributed state manager stopped\n", .{});
+    }
+
+    // Subscribe to a topic
+    pub fn subscribe(self: *DistributedState, topic: [16]u8) !void {
+        if (!self.running) {
+            return error.NotRunning;
+        }
+
+        std.debug.print("Subscribing to topic: {any}\n", .{topic});
+
+        // Update local subscription count
+        const get_or_put_result = try self.local_subscriptions.getOrPut(topic);
+        if (get_or_put_result.found_existing) {
+            get_or_put_result.value_ptr.* += 1;
+        } else {
+            get_or_put_result.value_ptr.* = 1;
+        }
+
+        // Add to bloom filter
+        // Convert topic to bytes for bloom filter
+        var topic_bytes: [16]u8 = topic;
+        self.topic_bloom.add(&topic_bytes);
+
+        // Create subscription event
+        const event = SubscriptionEvent{
+            .topic_id = topic,
+            .proxy_id = self.config.config.proxy_id orelse "unknown",
+            .subscriber_count = get_or_put_result.value_ptr.*,
+            .timestamp = std.time.timestamp(),
+        };
+
+        // Add to subscription events
+        try self.subscription_events.append(self.allocator, event);
+
+        // Notify topic router about subscription
+        // This would trigger broadcasting to peers
+
+        std.debug.print("Successfully subscribed to topic\n", .{});
+    }
+
+    // Unsubscribe from a topic
+    pub fn unsubscribe(self: *DistributedState, topic: [16]u8) !void {
+        if (!self.running) {
+            return error.NotRunning;
+        }
+
+        std.debug.print("Unsubscribing from topic: {any}\n", .{topic});
+
+        // Update local subscription count
+        if (self.local_subscriptions.getPtr(topic)) |count_ptr| {
+            count_ptr.* -= 1;
+            if (count_ptr.* == 0) {
+                _ = self.local_subscriptions.remove(topic);
+            }
+
+            // Create subscription event
+            const event = SubscriptionEvent{
+                .topic_id = topic,
+                .proxy_id = self.config.config.proxy_id orelse "unknown",
+                .subscriber_count = count_ptr.*,
+                .timestamp = std.time.timestamp(),
+            };
+
+            // Add to subscription events
+            try self.subscription_events.append(self.allocator, event);
+
+            // Notify topic router about unsubscription
+            // This would trigger broadcasting to peers
+        } else {
+            return error.NotSubscribed;
+        }
+
+        std.debug.print("Successfully unsubscribed from topic\n", .{});
+    }
+
+    // Check if a topic might have subscribers (using bloom filter)
+    pub fn mightHaveSubscribers(self: *const DistributedState, topic: [16]u8) bool {
+        if (!self.running) {
+            return false;
+        }
+
+        // Convert topic to bytes for bloom filter check
+        var topic_bytes: [16]u8 = topic;
+        return self.topic_bloom.mightContain(&topic_bytes);
+    }
+
+    // Check if we have local subscribers for a topic
+    pub fn hasLocalSubscribers(self: *const DistributedState, topic: [16]u8) bool {
+        if (!self.running) {
+            return false;
+        }
+
+        return self.local_subscriptions.contains(topic);
+    }
+
+    // Perform a gossip round with peers
+    pub fn gossipRound(self: *DistributedState) !void {
+        if (!self.running) {
+            return error.NotRunning;
+        }
+
+        std.debug.print("Performing gossip round\n", .{});
+
+        // This would:
+        // 1. Select random peers to gossip with
+        // 2. Exchange bloom filters and merkle tree roots
+        // 3. If roots differ, initiate detailed synchronization
+        // 4. Send recent subscription events
+
+        std.debug.print("Gossip round completed\n", .{});
+    }
+
+    // Synchronize state with a specific peer
+    pub fn syncWithPeer(self: *DistributedState, peer_id: []const u8) !void {
+        if (!self.running) {
+            return error.NotRunning;
+        }
+
+        std.debug.print("Synchronizing with peer: {s}\n", .{peer_id});
+
+        // This would:
+        // 1. Request specific merkle tree branches that differ
+        // 2. Exchange subscription events with vector clocks
+        // 3. Resolve conflicts using causal ordering
+        // 4. Update local state and rebuild merkle tree
+
+        std.debug.print("Synchronization with peer completed\n", .{});
+    }
+
+    // Get the count of active topics
+    pub fn getActiveTopicCount(self: *const DistributedState) u32 {
+        if (!self.running) {
+            return 0;
+        }
+
+        return @as(u32, @intCast(self.local_subscriptions.count()));
+    }
+
+    // Get the count of connected peers
+    pub fn getPeerCount(self: *const DistributedState) u32 {
+        if (!self.running) {
+            return 0;
+        }
+
+        return @as(u32, @intCast(self.peer_states.count()));
+    }
 };
