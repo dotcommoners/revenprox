@@ -1,5 +1,6 @@
 const std = @import("std");
 const ConfigManager = @import("config.zig");
+const NNGWrapper = @import("nng_wrapper.zig").NNGWrapper;
 
 // LogLevel enum
 pub const LogLevel = enum {
@@ -88,20 +89,22 @@ pub const ProxyConfig = struct {
 pub const TopicRouter = struct {
     config: ConfigManager.ConfigManager,
     allocator: std.mem.Allocator,
+    nng_wrapper: NNGWrapper,
     running: bool,
 
     pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) TopicRouter {
         return TopicRouter{
             .allocator = allocator,
             .config = config,
+            .nng_wrapper = NNGWrapper.init(allocator, config),
             .running = false,
         };
     }
 
     // Deinitialize the topic router
     pub fn deinit(self: *TopicRouter) void {
-        // Clean up any allocated resources
-        _ = self; // Mark as used
+        // Clean up NNG wrapper
+        self.nng_wrapper.deinit();
     }
 
     // Start the topic router
@@ -111,6 +114,9 @@ pub const TopicRouter = struct {
         }
 
         std.debug.print("Starting NNG topic router\n", .{});
+
+        // Start the NNG wrapper
+        try self.nng_wrapper.start();
 
         // Establish connections to peer addresses
         for (self.config.config.nng.peer_addresses) |peer_addr| {
@@ -144,6 +150,9 @@ pub const TopicRouter = struct {
 
         std.debug.print("Stopping NNG topic router\n", .{});
 
+        // Stop the NNG wrapper
+        try self.nng_wrapper.stop();
+
         // Disconnect from all peers
         for (self.config.config.nng.peer_addresses) |peer_addr| {
             std.debug.print("Disconnecting from peer: {s}\n", .{peer_addr});
@@ -161,6 +170,9 @@ pub const TopicRouter = struct {
         }
 
         std.debug.print("Subscribing connection {} to topic: {any}\n", .{ conn_id, topic });
+
+        // Subscribe through NNG wrapper
+        try self.nng_wrapper.subscribeToTopic(topic);
 
         // TODO: Implement actual subscription logic
         // This would:
@@ -180,6 +192,9 @@ pub const TopicRouter = struct {
 
         std.debug.print("Unsubscribing connection {} from topic: {any}\n", .{ conn_id, topic });
 
+        // Unsubscribe through NNG wrapper
+        try self.nng_wrapper.unsubscribeFromTopic(topic);
+
         // TODO: Implement actual unsubscription logic
         // This would:
         // 1. Update local subscription count
@@ -198,13 +213,14 @@ pub const TopicRouter = struct {
 
         std.debug.print("Broadcasting message to topic: {any}\n", .{topic});
 
+        // Send message through NNG wrapper
+        try self.nng_wrapper.sendToTopic(topic, event.data);
+
         // TODO: Implement actual message broadcasting
         // This would:
         // 1. Get all subscribers for the topic
         // 2. Send the event to each subscriber's connection
         // 3. Handle any errors during message sending
-
-        _ = event; // Mark as used to avoid warning
 
         std.debug.print("Message broadcasted to topic subscribers\n", .{});
     }
@@ -251,8 +267,7 @@ pub const TopicRouter = struct {
             return 0;
         }
 
-        // TODO: Implement actual topic counting
-        return 0;
+        return @as(u32, @intCast(self.nng_wrapper.getTopicCount()));
     }
 
     // Get the count of connected peers
@@ -261,8 +276,7 @@ pub const TopicRouter = struct {
             return 0;
         }
 
-        // TODO: Implement actual peer counting
-        return 0;
+        return @as(u32, @intCast(self.nng_wrapper.getConnectionCount()));
     }
 };
 
