@@ -16,6 +16,7 @@ pub fn build(b: *std.Build) void {
         .root_module = root_module,
     });
     exe.linkLibC();
+    exe.linkSystemLibrary("nng"); // Link with NNG library
     b.installArtifact(exe);
 
     const run_cmd = b.addRunArtifact(exe);
@@ -31,6 +32,8 @@ pub fn build(b: *std.Build) void {
     const unit_tests = b.addTest(.{
         .root_module = root_module,
     });
+    unit_tests.linkLibC();
+    unit_tests.linkSystemLibrary("nng"); // Link tests with NNG library
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_unit_tests.step);
