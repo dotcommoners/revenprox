@@ -1,16 +1,25 @@
 const std = @import("std");
 const ConfigManager = @import("config.zig");
+const nng = @cImport({
+    @cInclude("nng/nng.h");
+    @cInclude("nng/protocol/pubsub0/pub.h");
+    @cInclude("nng/protocol/pubsub0/sub.h");
+});
 
 // NNGWrapper is a wrapper around the NNG library
 pub const NNGWrapper = struct {
     config: ConfigManager.ConfigManager,
     allocator: std.mem.Allocator,
+    pub_socket: nng.nng_socket,
+    sub_socket: nng.nng_socket,
     running: bool,
 
     pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) NNGWrapper {
         return NNGWrapper{
             .allocator = allocator,
             .config = config,
+            .pub_socket = undefined,
+            .sub_socket = undefined,
             .running = false,
         };
     }
@@ -30,13 +39,51 @@ pub const NNGWrapper = struct {
         std.debug.print("Starting NNG wrapper\n", .{});
 
         // Initialize NNG library
-        // TODO: Implement actual NNG initialization
-        // This would:
-        // 1. Initialize NNG library
-        // 2. Create sockets for PUB/SUB communication
-        // 3. Bind to listen addresses
-        // 4. Connect to peer addresses
-        // 5. Start message handling loop
+        var pub_result = nng.nng_pub0_open(&self.pub_socket);
+        if (pub_result != 0) {
+            std.debug.print("Failed to create PUB socket: {}\n", .{pub_result});
+            return error.NNGError;
+        }
+
+        var sub_result = nng.nng_sub0_open(&self.sub_socket);
+        if (sub_result != 0) {
+            std.debug.print("Failed to create SUB socket: {}\n", .{sub_result});
+            _ = nng.nng_close(self.pub_socket);
+            return error.NNGError;
+        }
+
+        // Bind to listen addresses for PUB socket
+        for (self.config.config.nng.listen_addresses) |listen_addr| {
+            std.debug.print("Binding PUB socket to: {s}\n", .{listen_addr});
+            const bind_result = nng.nng_listen(self.pub_socket, listen_addr, null, 0);
+            if (bind_result != 0) {
+                std.debug.print("Failed to bind PUB socket to {s}: {}\n", .{ listen_addr, bind_result });
+                _ = nng.nng_close(self.pub_socket);
+                _ = nng.nng_close(self.sub_socket);
+                return error.NNGError;
+            }
+        }
+
+        // Connect to peer addresses for SUB socket
+        for (self.config.config.nng.peer_addresses) |peer_addr| {
+            std.debug.print("Connecting SUB socket to peer: {s}\n", .{peer_addr});
+            const dial_result = nng.nng_dial(self.sub_socket, peer_addr, null, 0);
+            if (dial_result != 0) {
+                std.debug.print("Failed to connect SUB socket to {s}: {}\n", .{ peer_addr, dial_result });
+                _ = nng.nng_close(self.pub_socket);
+                _ = nng.nng_close(self.sub_socket);
+                return error.NNGError;
+            }
+        }
+
+        // Subscribe to all topics
+        const subscribe_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_SUBSCRIBE, "", 0);
+        if (subscribe_result != 0) {
+            std.debug.print("Failed to subscribe to topics: {}\n", .{subscribe_result});
+            _ = nng.nng_close(self.pub_socket);
+            _ = nng.nng_close(self.sub_socket);
+            return error.NNGError;
+        }
 
         self.running = true;
         std.debug.print("NNG wrapper started successfully\n", .{});
@@ -50,12 +97,9 @@ pub const NNGWrapper = struct {
 
         std.debug.print("Stopping NNG wrapper\n", .{});
 
-        // Clean up NNG resources
-        // TODO: Implement actual NNG cleanup
-        // This would:
-        // 1. Close all sockets
-        // 2. Shutdown NNG library
-        // 3. Clean up any allocated resources
+        // Close sockets
+        _ = nng.nng_close(self.pub_socket);
+        _ = nng.nng_close(self.sub_socket);
 
         self.running = false;
         std.debug.print("NNG wrapper stopped\n", .{});
@@ -69,14 +113,36 @@ pub const NNGWrapper = struct {
 
         std.debug.print("Sending message to topic: {any}\n", .{topic});
 
-        // TODO: Implement actual NNG message sending
-        // This would:
-        // 1. Create NNG message
-        // 2. Set topic header
-        // 3. Set message payload
-        // 4. Send message to PUB socket
+        // Create NNG message
+        var msg: ?*nng.nng_msg = null;
+        const alloc_result = nng.nng_msg_alloc(&msg, 0);
+        if (alloc_result != 0) {
+            std.debug.print("Failed to allocate NNG message: {}\n", .{alloc_result});
+            return error.NNGError;
+        }
 
-        _ = message; // Mark as used to avoid warning
+        // Add topic header
+        const header_result = nng.nng_msg_header_append(msg.?, &topic, topic.len);
+        if (header_result != 0) {
+            std.debug.print("Failed to append topic header: {}\n", .{header_result});
+            nng.nng_msg_free(msg.?);
+            return error.NNGError;
+        }
+
+        // Add message payload
+        const append_result = nng.nng_msg_append(msg.?, message.ptr, message.len);
+        if (append_result != 0) {
+            std.debug.print("Failed to append message payload: {}\n", .{append_result});
+            nng.nng_msg_free(msg.?);
+            return error.NNGError;
+        }
+
+        // Send message
+        const send_result = nng.nng_sendmsg(self.pub_socket, msg.?, 0);
+        if (send_result != 0) {
+            std.debug.print("Failed to send NNG message: {}\n", .{send_result});
+            return error.NNGError;
+        }
 
         std.debug.print("Message sent successfully\n", .{});
     }
@@ -89,16 +155,34 @@ pub const NNGWrapper = struct {
 
         std.debug.print("Receiving message from topic: {any}\n", .{topic});
 
-        // TODO: Implement actual NNG message receiving
-        // This would:
-        // 1. Receive message from SUB socket
-        // 2. Extract topic header
-        // 3. Extract message payload
-        // 4. Return message payload
+        // Receive message
+        var msg: ?*nng.nng_msg = null;
+        const recv_result = nng.nng_recvmsg(self.sub_socket, &msg, 0);
+        if (recv_result != 0) {
+            std.debug.print("Failed to receive NNG message: {}\n", .{recv_result});
+            return error.NNGError;
+        }
 
-        // For now, return a mock message
-        const mock_message = try self.allocator.dupe(u8, "mock message");
-        return mock_message;
+        // Extract topic header
+        const header = nng.nng_msg_header(msg.?);
+        const header_len = nng.nng_msg_header_len(msg.?);
+        if (header_len != topic.len or !std.mem.eql(u8, header[0..header_len], &topic)) {
+            std.debug.print("Received message for wrong topic\n", .{});
+            nng.nng_msg_free(msg.?);
+            return error.WrongTopic;
+        }
+
+        // Extract message payload
+        const payload = nng.nng_msg_body(msg.?);
+        const payload_len = nng.nng_msg_len(msg.?);
+        const result = try self.allocator.dupe(u8, payload[0..payload_len]);
+
+        // Free message
+        nng.nng_msg_free(msg.?);
+
+        std.debug.print("Message received successfully\n", .{});
+
+        return result;
     }
 
     // Subscribe to a topic
@@ -109,10 +193,12 @@ pub const NNGWrapper = struct {
 
         std.debug.print("Subscribing to topic: {any}\n", .{topic});
 
-        // TODO: Implement actual NNG topic subscription
-        // This would:
-        // 1. Set subscription filter on SUB socket
-        // 2. Add topic to subscription list
+        // Set subscription filter on SUB socket
+        const sub_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_SUBSCRIBE, &topic, topic.len);
+        if (sub_result != 0) {
+            std.debug.print("Failed to subscribe to topic: {}\n", .{sub_result});
+            return error.NNGError;
+        }
 
         std.debug.print("Successfully subscribed to topic\n", .{});
     }
@@ -125,10 +211,12 @@ pub const NNGWrapper = struct {
 
         std.debug.print("Unsubscribing from topic: {any}\n", .{topic});
 
-        // TODO: Implement actual NNG topic unsubscription
-        // This would:
-        // 1. Remove subscription filter from SUB socket
-        // 2. Remove topic from subscription list
+        // Remove subscription filter from SUB socket
+        const unsub_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_UNSUBSCRIBE, &topic, topic.len);
+        if (unsub_result != 0) {
+            std.debug.print("Failed to unsubscribe from topic: {}\n", .{unsub_result});
+            return error.NNGError;
+        }
 
         std.debug.print("Successfully unsubscribed from topic\n", .{});
     }
