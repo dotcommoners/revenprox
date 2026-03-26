@@ -5,14 +5,12 @@ const ConfigManager = @import("config.zig");
 pub const NNGWrapper = struct {
     config: ConfigManager.ConfigManager,
     allocator: std.mem.Allocator,
-    socket: ?*anyopaque, // Placeholder for NNG socket
     running: bool,
 
     pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) NNGWrapper {
         return NNGWrapper{
             .allocator = allocator,
             .config = config,
-            .socket = null,
             .running = false,
         };
     }
@@ -224,4 +222,4 @@ pub const NNGWrapper = struct {
         // TODO: Implement actual error counting
         return 0;
     }
-};
+}
