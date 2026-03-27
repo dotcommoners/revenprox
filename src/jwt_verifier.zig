@@ -153,23 +153,69 @@ pub const JWTVerifier = struct {
 
     // Call the webhook to verify the JWT
     fn callWebhook(self: *JWTVerifier, jwt: []const u8, topic: [16]u8) !VerificationResult {
-        // In a real implementation, we would make an HTTP request to the webhook
-        // For now, we'll just log that we're calling the webhook
-        std.debug.print("Calling webhook for JWT with topic {any}\n", .{topic});
-        _ = jwt; // Mark as used
+        // Create HTTP client
+        var client = std.http.Client{ .allocator = self.allocator };
+        defer client.deinit();
         
-        // TODO: Implement actual webhook call
-        // This would:
-        // 1. Make an HTTP POST request to the webhook URL
-        // 2. Send the JWT and topic in the request body
-        // 3. Parse the response
-        // 4. Return the verification result
-
-        // For now, return a mock result
+        // Parse the webhook URL
+        const url = self.config.config.jwt_verifier.webhook_url;
+        const uri = try std.Uri.parse(url);
+        
+        // Create request body
+        var body_buffer: [1024]u8 = undefined;
+        const body = try std.fmt.bufPrint(&body_buffer, "{{\"jwt\":\"{s}\",\"topic\":\"{}\"}}", .{ jwt, std.fmt.fmtSliceHexLower(&topic) });
+        
+        // Make HTTP POST request
+        var req = try client.open(.POST, uri, .{});
+        defer req.close();
+        
+        // Set headers
+        req.headers.content_type = .{ .utf8 = "application/json" };
+        req.headers.content_length = body.len;
+        
+        // Set timeout
+        req.timeout = self.config.config.jwt_verifier.timeout_ms * std.time.ns_per_ms;
+        
+        // Send request
+        try req.send();
+        try req.writeAll(body);
+        try req.finish();
+        try req.wait();
+        
+        // Check response status
+        if (req.status != .ok) {
+            std.debug.print("Webhook returned status: {s}\n", .{@tagName(req.status)});
+            return error.WebhookFailed;
+        }
+        
+        // Read response body
+        var response_buffer: [1024]u8 = undefined;
+        const response_body = try req.readAll(response_buffer[0..]);
+        
+        // Parse JSON response
+        var parsed = try std.json.parseFromSlice(std.json.Value, response_body, .{});
+        defer parsed.deinit();
+        
+        // Extract fields from response
+        const valid = parsed.value.object.get("valid") orelse return error.InvalidResponse;
+        const user_id_value = parsed.value.object.get("user_id") orelse return error.InvalidResponse;
+        const expires_at_value = parsed.value.object.get("expires_at") orelse return error.InvalidResponse;
+        
+        // Convert to appropriate types
+        const is_valid = valid == .bool and valid.bool;
+        const user_id = if (user_id_value == .string) try self.allocator.dupe(u8, user_id_value.string) else null;
+        const expires_at = if (expires_at_value == .integer) expires_at_value.integer else null;
+        
+        std.debug.print("Webhook verification result - valid: {}, user_id: {s}, expires_at: {}\n", .{ 
+            is_valid, 
+            user_id orelse "null", 
+            expires_at orelse 0 
+        });
+        
         return VerificationResult{
-            .valid = true,
-            .user_id = try self.allocator.dupe(u8, "user123"),
-            .expires_at = std.time.timestamp() + 3600, // 1 hour from now
+            .valid = is_valid,
+            .user_id = user_id,
+            .expires_at = expires_at,
             .cached = false,
         };
     }

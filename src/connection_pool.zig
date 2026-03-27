@@ -172,6 +172,10 @@ pub const ConnectionPool = struct {
     running: bool,
     // Next connection ID
     next_connection_id: u64,
+    // Cleanup timer
+    cleanup_timer: ?std.Thread = null,
+    // Cleanup thread running flag
+    cleanup_thread_running: bool = false,
 
     pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) ConnectionPool {
         return ConnectionPool{
@@ -213,8 +217,10 @@ pub const ConnectionPool = struct {
         // Initialize subscription events
         self.subscription_events = std.ArrayList(SubscriptionEvent).empty;
 
-        // Initialize connection cleanup timer
-        // This would start a timer to periodically clean up expired connections
+        // Start connection cleanup timer
+        self.cleanup_thread_running = true;
+        self.cleanup_timer = try std.Thread.spawn(.{}, cleanupLoop, .{self});
+        self.cleanup_timer.?.detach();
 
         self.running = true;
         std.debug.print("Connection pool started successfully\n", .{});
@@ -229,32 +235,26 @@ pub const ConnectionPool = struct {
         std.debug.print("Stopping connection pool\n", .{});
 
         // Stop connection cleanup timer
+        self.cleanup_thread_running = false;
 
         self.running = false;
         std.debug.print("Connection pool stopped\n", .{});
     }
 
-    // Add a new connection to the pool
-    pub fn addConnection(self: *ConnectionPool, conn: Connection) !u64 {
-        if (!self.running) {
-            return error.NotRunning;
+    // Cleanup loop to periodically remove expired connections
+    fn cleanupLoop(self: *ConnectionPool) void {
+        while (self.cleanup_thread_running) {
+            // Sleep for the cleanup interval
+            std.time.sleep(self.config.config.http.connection_timeout_sec * std.time.ns_per_s);
+            
+            // Clean up expired connections
+            self.cleanupExpiredConnections() catch |err| {
+                std.debug.print("Error during connection cleanup: {}\n", .{err});
+            };
         }
-
-        // Assign a unique ID to the connection
-        const conn_id = self.next_connection_id;
-        self.next_connection_id += 1;
-
-        // Add the connection to the pool
-        try self.connections.put(conn_id, conn);
-
-        // Update metrics
-        self.metrics.active_connections += 1;
-        self.metrics.total_connections += 1;
-
-        std.debug.print("Added connection with ID: {}\n", .{conn_id});
-
-        return conn_id;
     }
+
+    // Add a new connection to the pool\n    pub fn addConnection(self: *ConnectionPool, conn: Connection) !u64 {\n        if (!self.running) {\n            return error.NotRunning;\n        }\n\n        // Assign a unique ID to the connection\n        const conn_id = self.next_connection_id;\n        self.next_connection_id += 1;\n\n        // Add the connection to the pool\n        try self.connections.put(conn_id, conn);\n\n        // Update metrics\n        self.metrics.active_connections += 1;\n        self.metrics.total_connections += 1;\n\n        std.debug.print(\"Added connection with ID: {}\\n\", .{conn_id});\n\n        return conn_id;\n    }
 
     // Remove a connection from the pool
     pub fn removeConnection(self: *ConnectionPool, conn_id: u64) !void {

@@ -1,6 +1,8 @@
 const std = @import("std");
-const ConfigManager = @import("config.zig").ConfigManager;
+const ConfigManager = @import("config.zig");
 const ConnectionPool = @import("connection_pool.zig");
+const JWTVerifier = @import("jwt_verifier.zig");
+const Logger = @import("logger.zig");
 
 // HTTPRequest represents an incoming HTTP request
 pub const HTTPRequest = struct {
@@ -19,63 +21,132 @@ pub const HTTPResponse = struct {
 
 // HTTPServer represents the HTTP server component
 pub const HTTPServer = struct {
-    config: ConfigManager,
+    config: ConfigManager.ConfigManager,
     allocator: std.mem.Allocator,
     server: ?std.net.Server = null,
     connection_pool: ?*ConnectionPool.ConnectionPool = null,
+    jwt_verifier: ?*JWTVerifier.JWTVerifier = null,
+    logger: Logger.Logger,
     running: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, config: ConfigManager, conn_pool: *ConnectionPool.ConnectionPool) HTTPServer {
+    pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager, conn_pool: *ConnectionPool.ConnectionPool, jwt_ver: *JWTVerifier.JWTVerifier) HTTPServer {
+        const log_level: Logger.LogLevel = switch (config.config.log_level) {
+            .debug => Logger.LogLevel.debug,
+            .info => Logger.LogLevel.info,
+            .warn => Logger.LogLevel.warn,
+            .error_ => Logger.LogLevel.error_,
+        };
+        
+        const logger = Logger.Logger.init(allocator, log_level);
+        
         return HTTPServer{
             .allocator = allocator,
             .config = config,
             .connection_pool = conn_pool,
+            .jwt_verifier = jwt_ver,
+            .logger = logger,
         };
     }
 
     // Start the HTTP server
     pub fn start(self: *HTTPServer) !void {
         if (self.running) {
+            self.logger.warn("HTTP server is already running", .{});
             return error.AlreadyRunning;
         }
 
         const address = self.config.config.http.bind_address;
-        std.debug.print("Starting HTTP server on {s}\n", .{address});
+        self.logger.info("Starting HTTP server on {s}", .{address});
 
         // Parse the address to get host and port
-        const colon_pos = std.mem.indexOf(u8, address, ":") orelse return error.InvalidAddress;
+        const colon_pos = std.mem.indexOf(u8, address, ":") orelse {
+            self.logger.error_("Invalid address format: missing colon", .{});
+            return error.InvalidAddress;
+        };
         const host = address[0..colon_pos];
         const port_str = address[colon_pos + 1..];
-        const port = try std.fmt.parseInt(u16, port_str, 10);
+        const port = std.fmt.parseInt(u16, port_str, 10) catch |err| {
+            self.logger.errorWithContext("Failed to parse port number", @errorName(err), .{});
+            return err;
+        };
 
-        // Create the server address
-        const server_address = try std.net.Address.parseIp(host, port);
+        const server_address = std.net.Address.parseIp(host, port) catch |err| {
+            self.logger.errorWithContext("Failed to parse server address", @errorName(err), .{});
+            return err;
+        };
 
-        // For now, we'll just print a message and return
-        // In a real implementation, we would create the server
-        std.debug.print("HTTP server would listen on {s}:{d}\n", .{ host, port });
-        _ = server_address;
+        // Create the server
+        self.server = server_address.listen(.{ .reuse_address = true }) catch |err| {
+            self.logger.errorWithContext("Failed to create HTTP server", @errorName(err), .{});
+            return err;
+        };
 
         self.running = true;
+        self.logger.info("HTTP server started successfully on {s}:{d}", .{ host, port });
 
-        // TODO: Implement the actual server loop to handle connections
-        // For now, we'll just keep the server running
-        // In a real implementation, this would be an async loop
+        // Start the server loop in a separate thread
+        const thread = try std.Thread.spawn(.{}, serverLoop, .{self});
+        thread.detach();
+
+        self.logger.info("HTTP server loop started", .{});
+    }
+
+    // Server loop to handle incoming connections
+    fn serverLoop(self: *HTTPServer) !void {
+        while (self.running) {
+            // Accept a client connection
+            const client = try self.server.?.accept();
+            
+            // Handle the client connection in a separate thread
+            const thread = try std.Thread.spawn(.{}, handleClientConnection, .{self, client});
+            thread.detach();
+        }
+    }
+
+    // Handle a client connection
+    fn handleClientConnection(self: *HTTPServer, client: std.net.Server.Connection) void {
+        // Use self to avoid unused parameter warning
+        _ = self;
+        defer client.stream.close();
+        // self.logger.info("Client connected from {any}", .{client.address});
+        std.debug.print("Client connected from {any}\n", .{client.address});
+        
+        // For now, just send a simple response
+        const response =
+            "HTTP/1.1 200 OK\r\n" ++
+            "Content-Type: text/plain\r\n" ++
+            "Content-Length: 13\r\n" ++
+            "Connection: close\r\n" ++
+            "\r\n" ++
+            "Hello, World!";
+            
+        _ = client.stream.write(response) catch {
+            // self.logger.error_("Failed to write response to client", .{});
+            std.debug.print("Failed to write response to client\n", .{});
+            return;
+        };
+        
+        // self.logger.info("Client connection handled", .{});
+        std.debug.print("Client connection handled\n", .{});
     }
 
     // Stop the HTTP server
     pub fn stop(self: *HTTPServer) !void {
         if (!self.running) {
+            self.logger.warn("HTTP server is not running", .{});
             return error.NotRunning;
         }
 
+        self.logger.info("Stopping HTTP server", .{});
+
+        // Stop the server
         if (self.server) |*server| {
             server.deinit();
             self.server = null;
         }
 
         self.running = false;
-        std.debug.print("HTTP server stopped\n", .{});
+        self.logger.info("HTTP server stopped", .{});
     }
 
     // Handle an incoming connection

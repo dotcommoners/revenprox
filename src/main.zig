@@ -40,7 +40,7 @@ pub fn main() anyerror!void {
     // No need to deinit TopicRouter as it doesn't allocate any memory that needs cleanup
     
     // Initialize HTTP server
-    var http_server = HTTPServer.init(allocator, config_manager, &connection_pool);
+    var http_server = HTTPServer.init(allocator, config_manager, &connection_pool, &jwt_verifier);
     
     // Start the topic router
     try topic_router.start();
