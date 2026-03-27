@@ -138,16 +138,13 @@ pub const JWTVerifier = struct {
 
     // Hash a JWT token for caching
     fn hashJWT(self: *JWTVerifier, jwt: []const u8) ![]const u8 {
-        // Simple hash implementation - in a real system, you'd use a proper cryptographic hash
+        // Use SHA-256 for proper cryptographic hashing
+        var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+        hasher.update(jwt);
+        
         var hash: [32]u8 = undefined;
-        var i: usize = 0;
-        while (i < jwt.len and i < 32) : (i += 1) {
-            hash[i] = jwt[i];
-        }
-        // Pad with zeros if needed
-        while (i < 32) : (i += 1) {
-            hash[i] = 0;
-        }
+        hasher.final(&hash);
+        
         return try self.allocator.dupe(u8, &hash);
     }
 

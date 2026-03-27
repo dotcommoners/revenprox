@@ -116,6 +116,17 @@ pub const ConfigManager = struct {
             self.allocator.free(content);
             self.parsed_content = null;
         }
+        
+        // Free copied string values
+        if (self.config.proxy_id) |proxy_id| {
+            self.allocator.free(proxy_id);
+        }
+        self.allocator.free(self.config.http.bind_address);
+        self.allocator.free(self.config.jwt_verifier.webhook_url);
+        
+        // Note: We don't free the array values here because they're static arrays
+        // from the default configuration. In a real implementation with dynamic
+        // parsing of arrays, we would need to free them.
     }
 
     // Simple YAML-like parser
@@ -236,9 +247,9 @@ pub const ConfigManager = struct {
                     if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') {
                         value = value[1 .. value.len - 1];
                     }
-                    // For now, we'll just use the value from the parsed content
-                    // In a real implementation, we would need to copy it
-                    self.config.proxy_id = value;
+                    // Properly copy the string value
+                    const copied_value = try self.allocator.dupe(u8, value);
+                    self.config.proxy_id = copied_value;
                 }
             } else if (std.mem.eql(u8, key, "log_level")) {
                 // Remove quotes if present
@@ -261,9 +272,9 @@ pub const ConfigManager = struct {
             if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') {
                 value = value[1 .. value.len - 1];
             }
-            // For now, we'll just use the value from the parsed content
-            // In a real implementation, we would need to copy it
-            self.config.http.bind_address = value;
+            // Properly copy the string value
+            const copied_value = try self.allocator.dupe(u8, value);
+            self.config.http.bind_address = copied_value;
         } else if (std.mem.eql(u8, key, "max_connections")) {
             self.config.http.max_connections = std.fmt.parseInt(u32, value_str, 10) catch 1000000;
         } else if (std.mem.eql(u8, key, "connection_timeout_sec")) {
@@ -285,9 +296,9 @@ pub const ConfigManager = struct {
             if (value.len >= 2 and value[0] == '"' and value[value.len - 1] == '"') {
                 value = value[1 .. value.len - 1];
             }
-            // For now, we'll just use the value from the parsed content
-            // In a real implementation, we would need to copy it
-            self.config.jwt_verifier.webhook_url = value;
+            // Properly copy the string value
+            const copied_value = try self.allocator.dupe(u8, value);
+            self.config.jwt_verifier.webhook_url = copied_value;
         } else if (std.mem.eql(u8, key, "timeout_ms")) {
             self.config.jwt_verifier.timeout_ms = std.fmt.parseInt(u32, value_str, 10) catch 5000;
         } else if (std.mem.eql(u8, key, "retry_attempts")) {
@@ -354,13 +365,85 @@ pub const ConfigManager = struct {
         }
     }
 
-    // Get a configuration value by key (simplified for now)
+    // Get a configuration value by key
     pub fn get(self: *const ConfigManager, comptime T: type, key: []const u8) !T {
-        // This is a simplified implementation
-        // In a real implementation, we would parse the key and return the appropriate value
-        _ = self; // Mark as used
-        _ = key;  // Mark as used
-        @compileError("get method not fully implemented yet");
+        // Parse the key to determine which configuration value to return
+        // Format: section.subsection.key or section.key
+        
+        var parts = std.mem.split(u8, key, ".");
+        const first_part = parts.first();
+        
+        if (parts.next()) |second_part| {
+            // Two-level key (section.key)
+            if (std.mem.eql(u8, first_part, "http")) {
+                if (std.mem.eql(u8, second_part, "bind_address")) {
+                    return self.config.http.bind_address;
+                } else if (std.mem.eql(u8, second_part, "max_connections")) {
+                    return self.config.http.max_connections;
+                } else if (std.mem.eql(u8, second_part, "connection_timeout_sec")) {
+                    return self.config.http.connection_timeout_sec;
+                } else if (std.mem.eql(u8, second_part, "keepalive_interval_sec")) {
+                    return self.config.http.keepalive_interval_sec;
+                } else if (std.mem.eql(u8, second_part, "max_message_queue_size")) {
+                    return self.config.http.max_message_queue_size;
+                } else if (std.mem.eql(u8, second_part, "thread_pool_size")) {
+                    return self.config.http.thread_pool_size;
+                }
+            } else if (std.mem.eql(u8, first_part, "jwt_verifier")) {
+                if (std.mem.eql(u8, second_part, "webhook_url")) {
+                    return self.config.jwt_verifier.webhook_url;
+                } else if (std.mem.eql(u8, second_part, "timeout_ms")) {
+                    return self.config.jwt_verifier.timeout_ms;
+                } else if (std.mem.eql(u8, second_part, "retry_attempts")) {
+                    return self.config.jwt_verifier.retry_attempts;
+                } else if (std.mem.eql(u8, second_part, "cache_ttl_sec")) {
+                    return self.config.jwt_verifier.cache_ttl_sec;
+                } else if (std.mem.eql(u8, second_part, "circuit_breaker_threshold")) {
+                    return self.config.jwt_verifier.circuit_breaker_threshold;
+                } else if (std.mem.eql(u8, second_part, "circuit_breaker_timeout_sec")) {
+                    return self.config.jwt_verifier.circuit_breaker_timeout_sec;
+                } else if (std.mem.eql(u8, second_part, "rate_limit_per_sec")) {
+                    return self.config.jwt_verifier.rate_limit_per_sec;
+                }
+            } else if (std.mem.eql(u8, first_part, "distributed_state")) {
+                if (std.mem.eql(u8, second_part, "gossip_interval_sec")) {
+                    return self.config.distributed_state.gossip_interval_sec;
+                } else if (std.mem.eql(u8, second_part, "bloom_filter_capacity")) {
+                    return self.config.distributed_state.bloom_filter_capacity;
+                } else if (std.mem.eql(u8, second_part, "bloom_filter_fpr")) {
+                    return self.config.distributed_state.bloom_filter_fpr;
+                } else if (std.mem.eql(u8, second_part, "vector_clock_cleanup_interval_sec")) {
+                    return self.config.distributed_state.vector_clock_cleanup_interval_sec;
+                } else if (std.mem.eql(u8, second_part, "max_subscription_events")) {
+                    return self.config.distributed_state.max_subscription_events;
+                } else if (std.mem.eql(u8, second_part, "merkle_tree_rebuild_threshold")) {
+                    return self.config.distributed_state.merkle_tree_rebuild_threshold;
+                } else if (std.mem.eql(u8, second_part, "peer_timeout_sec")) {
+                    return self.config.distributed_state.peer_timeout_sec;
+                }
+            } else if (std.mem.eql(u8, first_part, "limits")) {
+                if (std.mem.eql(u8, second_part, "max_memory_mb")) {
+                    return self.config.limits.max_memory_mb;
+                } else if (std.mem.eql(u8, second_part, "max_cpu_percent")) {
+                    return self.config.limits.max_cpu_percent;
+                } else if (std.mem.eql(u8, second_part, "max_network_mbps")) {
+                    return self.config.limits.max_network_mbps;
+                } else if (std.mem.eql(u8, second_part, "max_file_descriptors")) {
+                    return self.config.limits.max_file_descriptors;
+                }
+            }
+        } else {
+            // Top-level key
+            if (std.mem.eql(u8, first_part, "proxy_id")) {
+                return self.config.proxy_id;
+            } else if (std.mem.eql(u8, first_part, "log_level")) {
+                return self.config.log_level;
+            } else if (std.mem.eql(u8, first_part, "metrics_enabled")) {
+                return self.config.metrics_enabled;
+            }
+        }
+        
+        return error.KeyNotFound;
     }
 
     // Validate configuration

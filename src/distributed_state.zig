@@ -52,10 +52,42 @@ pub const VectorClock = struct {
 
     // Check if this clock happened before another
     pub fn happenedBefore(self: *const VectorClock, other: *const VectorClock) bool {
-        _ = self;
-        _ = other;
-        // Simplified implementation
-        return false;
+        // For vector clocks, A happened before B if:
+        // 1. All timestamps in A are <= corresponding timestamps in B
+        // 2. At least one timestamp in A is < corresponding timestamp in B
+        
+        var has_strictly_less = false;
+        var it = self.clocks.iterator();
+        
+        // Check all clocks in self
+        while (it.next()) |entry| {
+            const self_time = entry.value_ptr.*;
+            const other_time = other.clocks.get(entry.key_ptr.*) orelse 0;
+            
+            if (self_time > other_time) {
+                // This clock is ahead, so self didn't happen before other
+                return false;
+            }
+            
+            if (self_time < other_time) {
+                has_strictly_less = true;
+            }
+        }
+        
+        // Check if other has any clocks that self doesn't have
+        var other_it = other.clocks.iterator();
+        while (other_it.next()) |entry| {
+            if (!self.clocks.contains(entry.key_ptr.*)) {
+                // other has a clock that self doesn't, and since all self clocks
+                // are <= other clocks, this means self happened before other
+                // unless self has all zero values
+                if (entry.value_ptr.* > 0) {
+                    has_strictly_less = true;
+                }
+            }
+        }
+        
+        return has_strictly_less;
     }
 };
 
@@ -67,15 +99,25 @@ pub const BloomFilter = struct {
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, capacity: u32, fpr: f64) BloomFilter {
-        _ = fpr; // Mark as used
-        const bit_count = @as(usize, @intCast(capacity)) * 8; // Simplified
+        // Calculate bit count based on capacity and false positive rate
+        // m = -(n * ln(p)) / (ln(2)^2)
+        const n = @as(f64, @floatFromInt(capacity));
+        const ln2_squared = 0.4804530139182014; // ln(2)^2
+        const bit_count_f = -(n * std.math.ln(fpr)) / ln2_squared;
+        const bit_count = @as(usize, @intFromFloat(bit_count_f));
+        
+        // Calculate hash function count
+        // k = (m/n) * ln(2)
+        const k_f = (@as(f64, @floatFromInt(bit_count)) / n) * 0.6931471805599453; // ln(2)
+        const hash_functions = @as(u8, @intFromFloat(k_f));
+        
         const bits = allocator.alloc(u8, (bit_count + 7) / 8) catch unreachable;
         @memset(bits, 0);
         
         return BloomFilter{
             .bits = bits,
             .bit_count = bit_count,
-            .hash_functions = 3, // Simplified
+            .hash_functions = hash_functions,
             .allocator = allocator,
         };
     }
@@ -86,43 +128,119 @@ pub const BloomFilter = struct {
 
     // Add an item to the bloom filter
     pub fn add(self: *BloomFilter, item: []const u8) void {
-        _ = self;
-        _ = item;
-        // Simplified implementation
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update(item);
+        
+        // Use multiple hash functions by rehashing the result
+        var hash1 = hasher.final();
+        var hash2 = std.hash.Wyhash.init(hash1).final();
+        
+        var i: u8 = 0;
+        while (i < self.hash_functions) : (i += 1) {
+            // Combine two hashes to generate k different hash values
+            const combined_hash = hash1 +% @as(u64, @intCast(i)) *% hash2;
+            const bit_index = @mod(combined_hash, @as(u64, @intCast(self.bit_count)));
+            
+            // Set the bit at bit_index
+            const byte_index = @divTrunc(bit_index, 8);
+            const bit_offset = @mod(bit_index, 8);
+            self.bits[byte_index] |= @as(u8, 1) << @as(u3, @intCast(bit_offset));
+        }
     }
 
     // Check if an item might be in the set
     pub fn mightContain(self: *const BloomFilter, item: []const u8) bool {
-        _ = self;
-        _ = item;
-        // Simplified implementation
+        var hasher = std.hash.Wyhash.init(0);
+        hasher.update(item);
+        
+        // Use multiple hash functions by rehashing the result
+        var hash1 = hasher.final();
+        var hash2 = std.hash.Wyhash.init(hash1).final();
+        
+        var i: u8 = 0;
+        while (i < self.hash_functions) : (i += 1) {
+            // Combine two hashes to generate k different hash values
+            const combined_hash = hash1 +% @as(u64, @intCast(i)) *% hash2;
+            const bit_index = @mod(combined_hash, @as(u64, @intCast(self.bit_count)));
+            
+            // Check the bit at bit_index
+            const byte_index = @divTrunc(bit_index, 8);
+            const bit_offset = @mod(bit_index, 8);
+            
+            // If any bit is not set, the item is definitely not in the set
+            if ((self.bits[byte_index] & (@as(u8, 1) << @as(u3, @intCast(bit_offset)))) == 0) {
+                return false;
+            }
+        }
+        
+        // All bits are set, so the item might be in the set
         return true;
+    }
+};
+
+// MerkleNode represents a node in the merkle tree
+pub const MerkleNode = struct {
+    hash: [32]u8,
+    left: ?*MerkleNode = null,
+    right: ?*MerkleNode = null,
+    is_leaf: bool,
+    allocator: std.mem.Allocator,
+
+    pub fn init(allocator: std.mem.Allocator, is_leaf: bool) MerkleNode {
+        var hash: [32]u8 = undefined;
+        @memset(&hash, 0);
+        
+        return MerkleNode{
+            .hash = hash,
+            .left = null,
+            .right = null,
+            .is_leaf = is_leaf,
+            .allocator = allocator,
+        };
+    }
+
+    pub fn deinit(self: *MerkleNode) void {
+        if (self.left) |left| {
+            left.deinit();
+            self.allocator.destroy(left);
+        }
+        if (self.right) |right| {
+            right.deinit();
+            self.allocator.destroy(right);
+        }
     }
 };
 
 // MerkleTree represents a merkle tree for efficient state comparison
 pub const MerkleTree = struct {
-    // root: ?MerkleNode, // We'll implement this later
+    root: ?*MerkleNode,
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator) MerkleTree {
         return MerkleTree{
             .allocator = allocator,
+            .root = null,
         };
     }
 
     pub fn deinit(self: *MerkleTree) void {
-        _ = self;
-        // Simplified implementation
+        if (self.root) |root| {
+            root.deinit();
+            self.allocator.destroy(root);
+            self.root = null;
+        }
     }
 
     // Get the root hash of the tree
     pub fn getRootHash(self: *const MerkleTree) ![32]u8 {
-        _ = self;
-        // Simplified implementation
-        var hash: [32]u8 = undefined;
-        @memset(&hash, 0);
-        return hash;
+        if (self.root) |root| {
+            return root.hash;
+        } else {
+            // Return hash of empty tree
+            var hash: [32]u8 = undefined;
+            @memset(&hash, 0);
+            return hash;
+        }
     }
 };
 
