@@ -108,89 +108,20 @@ pub const HTTPServer = struct {
         defer client.stream.close();
         self.logger.info("Client connected from {any}", .{client.address});
         
-        // Create a buffered reader for the connection
-        var recv_buffer: [4096]u8 = undefined;
-        var in_stream = client.stream.reader(&recv_buffer);
-        
-        // Read the HTTP request line
-        var line_buffer: [1024]u8 = undefined;
-        var request_line: []const u8 = "";
-        if (in_stream.readUntilDelimiterOrEof(line_buffer[0..], '\n') catch |err| switch (err) {
-            error.EndOfStream => null,
-            else => |e| return e,
-        }) |line| {
-            request_line = std.mem.trim(u8, line, " \r\n");
-        } else {
-            self.logger.error_("Failed to read request line", .{});
+        // Send a simple HTTP response
+        const response =
+            "HTTP/1.1 200 OK\r\n" ++
+            "Content-Type: text/plain\r\n" ++
+            "Content-Length: 13\r\n" ++
+            "Connection: close\r\n" ++
+            "\r\n" ++
+            "Hello, World!";
+
+        _ = client.stream.write(response) catch {
+            self.logger.error_("Failed to write response to client", .{});
             return;
-        }
+        };
         
-        // Parse request line (e.g., "GET /events/12345678-1234-1234-1234-123456789012?jwt=abc123 HTTP/1.1")
-        var method: []const u8 = "";
-        var uri: []const u8 = "";
-        var http_version: []const u8 = "";
-        
-        var parts = std.mem.split(u8, request_line, " ");
-        if (parts.next()) |m| method = m;
-        if (parts.next()) |u| uri = u;
-        if (parts.next()) |v| http_version = v;
-        
-        self.logger.info("Request: {s} {s} {s}", .{ method, uri, http_version });
-        
-        // Read headers
-        var headers = std.StringHashMap([]const u8).init(self.allocator);
-        defer {
-            var it = headers.iterator();
-            while (it.next()) |entry| {
-                self.allocator.free(entry.value_ptr.*);
-            }
-            headers.deinit();
-        }
-        
-        while (true) {
-            const line = in_stream.readUntilDelimiterOrEof(line_buffer[0..], '\n') catch |err| switch (err) {
-                error.EndOfStream => null,
-                else => |e| return e,
-            } orelse break;
-            const trimmed_line = std.mem.trim(u8, line, " \r\n");
-            if (trimmed_line.len == 0) break; // Empty line indicates end of headers
-            
-            // Parse header
-            if (std.mem.indexOf(u8, trimmed_line, ":")) |colon_pos| {
-                const key = std.mem.trim(u8, trimmed_line[0..colon_pos], " ");
-                const value = std.mem.trim(u8, trimmed_line[colon_pos + 1..], " \r\n");
-                const dup_key = self.allocator.dupe(u8, std.ascii.lowerString(line_buffer[0..key.len], key)) catch continue;
-                const dup_value = self.allocator.dupe(u8, value) catch continue;
-                headers.put(dup_key, dup_value) catch continue;
-            }
-        }
-        
-        // Check if it's an SSE request
-        if (std.mem.eql(u8, method, "GET") and 
-            std.mem.startsWith(u8, uri, "/events/") and
-            (headers.get("accept")) != null and
-            std.mem.indexOf(u8, (headers.get("accept") orelse ""), "text/event-stream") != null) {
-            self.logger.info("Handling SSE request for URI: {s}", .{uri});
-            self.handleSSEConnectionReal(client, uri, headers) catch |err| {
-                self.logger.errorWithContext("Error handling SSE connection", @errorName(err), .{});
-                return;
-            };
-        } else {
-            // Send a simple HTTP response
-            const response =
-                "HTTP/1.1 200 OK\r\n" ++
-                "Content-Type: text/plain\r\n" ++
-                "Content-Length: 13\r\n" ++
-                "Connection: close\r\n" ++
-                "\r\n" ++
-                "Hello, World!";
-
-            _ = client.stream.write(response) catch {
-                self.logger.error_("Failed to write response", .{});
-                return;
-            };
-        }
-
         self.logger.info("Client connection handled", .{});
     }
     

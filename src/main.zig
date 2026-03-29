@@ -4,6 +4,9 @@ const HTTPServer = @import("http_server.zig").HTTPServer;
 const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
 const JWTVerifier = @import("jwt_verifier.zig").JWTVerifier;
 const TopicRouter = @import("topic_router.zig").TopicRouter;
+const MetricsCollector = @import("metrics.zig").MetricsCollector;
+const NNGWrapper = @import("nng_wrapper.zig").NNGWrapper;
+const DistributedState = @import("distributed_state.zig").DistributedState;
 
 // Main application entry point
 pub fn main() anyerror!void {

@@ -39,13 +39,13 @@ pub const NNGWrapper = struct {
         std.debug.print("Starting NNG wrapper\n", .{});
 
         // Initialize NNG library
-        var pub_result = nng.nng_pub0_open(&self.pub_socket);
+        const pub_result = nng.nng_pub0_open(&self.pub_socket);
         if (pub_result != 0) {
             std.debug.print("Failed to create PUB socket: {}\n", .{pub_result});
             return error.NNGError;
         }
 
-        var sub_result = nng.nng_sub0_open(&self.sub_socket);
+        const sub_result = nng.nng_sub0_open(&self.sub_socket);
         if (sub_result != 0) {
             std.debug.print("Failed to create SUB socket: {}\n", .{sub_result});
             _ = nng.nng_close(self.pub_socket);
@@ -55,7 +55,7 @@ pub const NNGWrapper = struct {
         // Bind to listen addresses for PUB socket
         for (self.config.config.nng.listen_addresses) |listen_addr| {
             std.debug.print("Binding PUB socket to: {s}\n", .{listen_addr});
-            const bind_result = nng.nng_listen(self.pub_socket, listen_addr, null, 0);
+            const bind_result = nng.nng_listen(self.pub_socket, listen_addr.ptr, null, 0);
             if (bind_result != 0) {
                 std.debug.print("Failed to bind PUB socket to {s}: {}\n", .{ listen_addr, bind_result });
                 _ = nng.nng_close(self.pub_socket);
@@ -67,7 +67,7 @@ pub const NNGWrapper = struct {
         // Connect to peer addresses for SUB socket
         for (self.config.config.nng.peer_addresses) |peer_addr| {
             std.debug.print("Connecting SUB socket to peer: {s}\n", .{peer_addr});
-            const dial_result = nng.nng_dial(self.sub_socket, peer_addr, null, 0);
+            const dial_result = nng.nng_dial(self.sub_socket, peer_addr.ptr, null, 0);
             if (dial_result != 0) {
                 std.debug.print("Failed to connect SUB socket to {s}: {}\n", .{ peer_addr, dial_result });
                 _ = nng.nng_close(self.pub_socket);
@@ -77,7 +77,7 @@ pub const NNGWrapper = struct {
         }
 
         // Subscribe to all topics
-        const subscribe_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_SUBSCRIBE, "", 0);
+        const subscribe_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_SUBSCRIBE, "".ptr, 0);
         if (subscribe_result != 0) {
             std.debug.print("Failed to subscribe to topics: {}\n", .{subscribe_result});
             _ = nng.nng_close(self.pub_socket);
@@ -310,4 +310,4 @@ pub const NNGWrapper = struct {
         // TODO: Implement actual error counting
         return 0;
     }
-}
+};

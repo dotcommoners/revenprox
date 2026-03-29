@@ -99,11 +99,11 @@ pub const BloomFilter = struct {
     allocator: std.mem.Allocator,
 
     pub fn init(allocator: std.mem.Allocator, capacity: u32, fpr: f64) BloomFilter {
-        // Calculate bit count based on capacity and false positive rate
         // m = -(n * ln(p)) / (ln(2)^2)
-        const n = @as(f64, @floatFromInt(capacity));
         const ln2_squared = 0.4804530139182014; // ln(2)^2
-        const bit_count_f = -(n * std.math.ln(fpr)) / ln2_squared;
+        const n = @as(f64, @floatFromInt(capacity));
+        const ln_p = std.math.log2(fpr) * 0.6931471805599453; // ln(p) = log2(p) * ln(2)
+        const bit_count_f = -(n * ln_p) / ln2_squared;
         const bit_count = @as(usize, @intFromFloat(bit_count_f));
         
         // Calculate hash function count
@@ -132,8 +132,8 @@ pub const BloomFilter = struct {
         hasher.update(item);
         
         // Use multiple hash functions by rehashing the result
-        var hash1 = hasher.final();
-        var hash2 = std.hash.Wyhash.init(hash1).final();
+        const hash1 = hasher.final();
+        const hash2 = std.hash.Wyhash.init(hash1).final();
         
         var i: u8 = 0;
         while (i < self.hash_functions) : (i += 1) {
@@ -154,8 +154,8 @@ pub const BloomFilter = struct {
         hasher.update(item);
         
         // Use multiple hash functions by rehashing the result
-        var hash1 = hasher.final();
-        var hash2 = std.hash.Wyhash.init(hash1).final();
+        const hash1 = hasher.final();
+        const hash2 = std.hash.Wyhash.init(hash1).final();
         
         var i: u8 = 0;
         while (i < self.hash_functions) : (i += 1) {
