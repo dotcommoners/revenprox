@@ -13,6 +13,16 @@ pub const NNGWrapper = struct {
     pub_socket: nng.nng_socket,
     sub_socket: nng.nng_socket,
     running: bool,
+    // Metrics tracking
+    connection_count: usize,
+    topic_count: usize,
+    messages_sent: u64,
+    messages_received: u64,
+    bytes_sent: u64,
+    bytes_received: u64,
+    connection_errors: usize,
+    message_errors: usize,
+    subscription_errors: usize,
 
     pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) NNGWrapper {
         return NNGWrapper{
@@ -21,6 +31,15 @@ pub const NNGWrapper = struct {
             .pub_socket = undefined,
             .sub_socket = undefined,
             .running = false,
+            .connection_count = 0,
+            .topic_count = 0,
+            .messages_sent = 0,
+            .messages_received = 0,
+            .bytes_sent = 0,
+            .bytes_received = 0,
+            .connection_errors = 0,
+            .message_errors = 0,
+            .subscription_errors = 0,
         };
     }
 
@@ -60,8 +79,10 @@ pub const NNGWrapper = struct {
                 std.debug.print("Failed to bind PUB socket to {s}: {}\n", .{ listen_addr, bind_result });
                 _ = nng.nng_close(self.pub_socket);
                 _ = nng.nng_close(self.sub_socket);
+                self.connection_errors += 1;
                 return error.NNGError;
             }
+            self.connection_count += 1;
         }
 
         // Connect to peer addresses for SUB socket
@@ -72,8 +93,10 @@ pub const NNGWrapper = struct {
                 std.debug.print("Failed to connect SUB socket to {s}: {}\n", .{ peer_addr, dial_result });
                 _ = nng.nng_close(self.pub_socket);
                 _ = nng.nng_close(self.sub_socket);
+                self.connection_errors += 1;
                 return error.NNGError;
             }
+            self.connection_count += 1;
         }
 
         // Subscribe to all topics
@@ -141,8 +164,13 @@ pub const NNGWrapper = struct {
         const send_result = nng.nng_sendmsg(self.pub_socket, msg.?, 0);
         if (send_result != 0) {
             std.debug.print("Failed to send NNG message: {}\n", .{send_result});
+            self.message_errors += 1;
             return error.NNGError;
         }
+
+        // Update metrics
+        self.messages_sent += 1;
+        self.bytes_sent += @as(u64, @intCast(message.len));
 
         std.debug.print("Message sent successfully\n", .{});
     }
@@ -160,6 +188,7 @@ pub const NNGWrapper = struct {
         const recv_result = nng.nng_recvmsg(self.sub_socket, &msg, 0);
         if (recv_result != 0) {
             std.debug.print("Failed to receive NNG message: {}\n", .{recv_result});
+            self.message_errors += 1;
             return error.NNGError;
         }
 
@@ -176,6 +205,10 @@ pub const NNGWrapper = struct {
         const payload = nng.nng_msg_body(msg.?);
         const payload_len = nng.nng_msg_len(msg.?);
         const result = try self.allocator.dupe(u8, payload[0..payload_len]);
+
+        // Update metrics
+        self.messages_received += 1;
+        self.bytes_received += @as(u64, @intCast(payload_len));
 
         // Free message
         nng.nng_msg_free(msg.?);
@@ -197,8 +230,12 @@ pub const NNGWrapper = struct {
         const sub_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_SUBSCRIBE, &topic, topic.len);
         if (sub_result != 0) {
             std.debug.print("Failed to subscribe to topic: {}\n", .{sub_result});
+            self.subscription_errors += 1;
             return error.NNGError;
         }
+
+        // Update metrics
+        self.topic_count += 1;
 
         std.debug.print("Successfully subscribed to topic\n", .{});
     }
@@ -215,7 +252,13 @@ pub const NNGWrapper = struct {
         const unsub_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_UNSUBSCRIBE, &topic, topic.len);
         if (unsub_result != 0) {
             std.debug.print("Failed to unsubscribe from topic: {}\n", .{unsub_result});
+            self.subscription_errors += 1;
             return error.NNGError;
+        }
+
+        // Update metrics
+        if (self.topic_count > 0) {
+            self.topic_count -= 1;
         }
 
         std.debug.print("Successfully unsubscribed from topic\n", .{});
@@ -227,8 +270,8 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual connection counting
-        return 0;
+        // Return the actual connection count
+        return self.connection_count;
     }
 
     // Get the count of subscribed topics
@@ -237,8 +280,8 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual topic counting
-        return 0;
+        // Return the actual topic count
+        return self.topic_count;
     }
 
     // Get the count of messages sent
@@ -247,8 +290,8 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual message counting
-        return 0;
+        // Return the actual message count
+        return self.messages_sent;
     }
 
     // Get the count of messages received
@@ -257,8 +300,8 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual message counting
-        return 0;
+        // Return the actual message count
+        return self.messages_received;
     }
 
     // Get the count of bytes sent
@@ -267,8 +310,8 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual byte counting
-        return 0;
+        // Return the actual byte count
+        return self.bytes_sent;
     }
 
     // Get the count of bytes received
@@ -277,8 +320,8 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual byte counting
-        return 0;
+        // Return the actual byte count
+        return self.bytes_received;
     }
 
     // Get the count of connection errors
@@ -287,8 +330,8 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual error counting
-        return 0;
+        // Return the actual error count
+        return self.connection_errors;
     }
 
     // Get the count of message errors
@@ -297,8 +340,7 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual error counting
-        return 0;
+    // Get the count of subscription errors
     }
 
     // Get the count of subscription errors
@@ -307,7 +349,7 @@ pub const NNGWrapper = struct {
             return 0;
         }
 
-        // TODO: Implement actual error counting
-        return 0;
+        // Return the actual error count
+        return self.subscription_errors;
     }
 };
