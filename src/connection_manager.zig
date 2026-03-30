@@ -14,11 +14,11 @@ pub const ConnectionState = enum {
 pub const Connection = struct {
     id: u64,
     topic_uuid: [16]u8,
-    // writer: std.net.Stream.Writer, // We'll implement this later
+    writer: std.net.Stream.Writer,
     jwt_hash: [32]u8,
     created_at: i64,
     last_activity: i64,
-    // message_queue: RingBuffer(SSEEvent), // We'll implement this later
+    message_queue: RingBuffer(SSEEvent),
     state: ConnectionState,
     // Additional connection metadata
     user_agent: []const u8,
@@ -35,6 +35,50 @@ pub const Connection = struct {
     keepalive_interval_sec: u32,
     // Thread pool information
     thread_pool_size: u32,
+
+    pub fn init(
+        allocator: std.mem.Allocator,
+        id: u64,
+        topic_uuid: [16]u8,
+        writer: std.net.Stream.Writer,
+        jwt_hash: [32]u8,
+        user_agent: []const u8,
+        remote_address: []const u8,
+        max_message_queue_size: u32,
+        connection_timeout_sec: u32,
+        keepalive_interval_sec: u32,
+        thread_pool_size: u32,
+    ) Connection {
+        const now = std.time.timestamp();
+        const message_queue = RingBuffer(SSEEvent).init(allocator, max_message_queue_size);
+        
+        return Connection{
+            .id = id,
+            .topic_uuid = topic_uuid,
+            .writer = writer,
+            .jwt_hash = jwt_hash,
+            .created_at = now,
+            .last_activity = now,
+            .message_queue = message_queue,
+            .state = .connecting,
+            .user_agent = user_agent,
+            .remote_address = remote_address,
+            .messages_sent = 0,
+            .bytes_sent = 0,
+            .last_message_timestamp = now,
+            .max_message_queue_size = max_message_queue_size,
+            .message_queue_size = 0,
+            .connection_timeout_sec = connection_timeout_sec,
+            .keepalive_interval_sec = keepalive_interval_sec,
+            .thread_pool_size = thread_pool_size,
+        };
+    }
+
+    pub fn deinit(self: *Connection, allocator: std.mem.Allocator) void {
+        self.message_queue.deinit(allocator);
+        allocator.free(self.user_agent);
+        allocator.free(self.remote_address);
+    }
 };
 
 // RingBuffer represents a ring buffer for message queuing
@@ -392,14 +436,14 @@ pub const ConnectionPool = struct {
         for (subscribers) |conn_id| {
             if (self.connections.getPtr(conn_id)) |conn| {
                 // Add event to connection's message queue
-                // conn.message_queue.enqueue(event) catch |err| {
-                //     std.debug.print("Error enqueueing message for connection {}: {}\n", .{ conn_id, err });
-                //     continue;
-                // };
+                conn.message_queue.enqueue(event) catch |err| {
+                    std.debug.print("Error enqueueing message for connection {}: {}\n", .{ conn_id, err });
+                    continue;
+                };
 
                 // Update connection statistics
                 conn.messages_sent += 1;
-                conn.bytes_sent += event.data.len;
+                conn.bytes_sent += @as(u64, @intCast(event.data.len));
                 conn.last_message_timestamp = std.time.timestamp();
 
                 // Update global metrics

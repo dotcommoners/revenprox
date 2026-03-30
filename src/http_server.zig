@@ -193,25 +193,20 @@ pub const HTTPServer = struct {
         var jwt_hash: [32]u8 = undefined;
         std.crypto.random.bytes(&jwt_hash);
 
-        const connection = ConnectionPool.Connection{
-            .id = 0, // Will be assigned by connection pool
-            .topic_uuid = topic_uuid,
-            .jwt_hash = jwt_hash,
-            .created_at = std.time.timestamp(),
-            .last_activity = std.time.timestamp(),
-            .state = .active,
-            .user_agent = headers.get("user-agent") orelse "unknown",
-            .remote_address = try std.fmt.allocPrint(self.allocator, "{}", .{client.address}),
-            .messages_sent = 0,
-            .bytes_sent = 0,
-            .last_message_timestamp = std.time.timestamp(),
-            .max_message_queue_size = self.config.config.http.max_message_queue_size,
-            .message_queue_size = 0,
-            .connection_timeout_sec = self.config.config.http.connection_timeout_sec,
-            .keepalive_interval_sec = self.config.config.http.keepalive_interval_sec,
-            .thread_pool_size = self.config.config.http.thread_pool_size,
-        };
-        defer self.allocator.free(connection.remote_address);
+        // Create the connection using the proper constructor
+        const connection = try ConnectionPool.Connection.init(
+            self.allocator,
+            0, // Will be assigned by connection pool
+            topic_uuid,
+            client.stream.writer(), // Extract writer from client stream
+            jwt_hash,
+            headers.get("user-agent") orelse "unknown",
+            try std.fmt.allocPrint(self.allocator, "{}", .{client.address}),
+            self.config.config.http.max_message_queue_size,
+            self.config.config.http.connection_timeout_sec,
+            self.config.config.http.keepalive_interval_sec,
+            self.config.config.http.thread_pool_size,
+        );
 
         // Add connection to pool
         const conn_id = try self.connection_pool.?.addConnection(connection);
@@ -239,7 +234,9 @@ pub const HTTPServer = struct {
             std.time.sleep(std.time.ns_per_s / 10); // 100ms
         }
 
-        // Clean up connection
+        // Clean up the connection
+        // Note: The connection is managed by the connection pool, so we don't need to free it here
+        // But we should make sure the connection pool properly cleans up when removing the connection
         self.connection_pool.?.removeConnection(conn_id) catch |err| {
             self.logger.errorWithContext("Error removing connection", @errorName(err), .{});
         };
