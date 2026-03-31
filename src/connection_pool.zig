@@ -267,7 +267,7 @@ pub const ConnectionPool = struct {
         // Remove the connection from the pool
         if (self.connections.fetchRemove(conn_id)) |entry| {
             // Remove connection from topic subscribers
-            const topic = entry.value_ptr.topic_uuid;
+            const topic = entry.value.topic_uuid;
             if (self.topic_subscribers.getPtr(topic)) |subscribers| {
                 _ = subscribers.remove(conn_id);
                 // If no more subscribers for this topic, remove the set
