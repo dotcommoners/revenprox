@@ -1,0 +1,47 @@
+# System settings
+proxy_id = ""
+log_level = "info"
+metrics_enabled = true
+
+[http]
+bind_address = "0.0.0.0:8080"
+max_connections = 1000000
+connection_timeout_sec = 300
+keepalive_interval_sec = 30
+max_message_queue_size = 1000
+thread_pool_size = 0
+backpressure_policy = "drop_newest"
+
+[jwt_verifier]
+webhook_url = "https://auth.example.com/verify"
+timeout_ms = 5000
+retry_attempts = 3
+cache_ttl_sec = 300
+circuit_breaker_threshold = 10
+circuit_breaker_timeout_sec = 60
+rate_limit_per_sec = 1000
+
+[nng]
+listen_addresses = ["inproc://test"]
+peer_addresses = []
+pub_buffer_size = 65536
+sub_buffer_size = 131072
+reconnect_interval_ms = 5000
+heartbeat_interval_sec = 30
+message_batch_size = 100
+message_batch_timeout_ms = 50
+
+[distributed_state]
+gossip_interval_sec = 30
+bloom_filter_capacity = 1000000
+bloom_filter_fpr = 0.01
+vector_clock_cleanup_interval_sec = 3600
+max_subscription_events = 100000
+merkle_tree_rebuild_threshold = 1000
+peer_timeout_sec = 180
+
+[limits]
+max_memory_mb = 8192
+max_cpu_percent = 80
+max_network_mbps = 1000
+max_file_descriptors = 1000000

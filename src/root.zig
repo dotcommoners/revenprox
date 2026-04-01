@@ -1,5 +1,16 @@
 //! By convention, root.zig is the root source file when making a library.
 const std = @import("std");
+pub const ConfigManager = @import("config.zig").ConfigManager;
+pub const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
+pub const HTTPServer = @import("http_server.zig").HTTPServer;
+pub const JWTVerifier = @import("jwt_verifier.zig").JWTVerifier;
+pub const Metrics = @import("metrics.zig");
+pub const TopicRouter = @import("topic_router.zig").TopicRouter;
+pub const Connection = @import("connection_pool.zig").Connection;
+pub const SSEEvent = @import("connection_pool.zig").SSEEvent;
+pub const addConnection = @import("connection_pool.zig").addConnection;
+pub const removeConnection = @import("connection_pool.zig").removeConnection;
+pub const subscribeToTopic = @import("connection_pool.zig").subscribeToTopic;
 
 pub fn bufferedPrint() !void {
     // Stdout is for the actual output of your application, for example if you

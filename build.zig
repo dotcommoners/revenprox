@@ -29,12 +29,37 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_cmd.step);
 
     // Tests
-    const unit_tests = b.addTest(.{
-        .root_module = root_module,
-    });
+    const unit_tests = b.addTest(.{ .root_module = root_module });
     unit_tests.linkLibC();
-    unit_tests.linkSystemLibrary("nng"); // Link tests with NNG library
+    unit_tests.linkSystemLibrary("nng");
     const run_unit_tests = b.addRunArtifact(unit_tests);
+
+    // Tests step
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_unit_tests.step);
+
+    // Optional extended tests from tests/ directory (enable with -Dext_tests=true)
+    const ext_tests = b.option(bool, "ext_tests", "Run extended tests in tests/ directory") orelse false;
+    if (ext_tests) {
+        const app_mod = b.createModule(.{
+            .root_source_file = .{ .src_path = .{ .owner = b, .sub_path = "src/root.zig" } },
+            .target = target,
+            .optimize = optimize,
+        });
+        const test_files = [_][]const u8{
+            "tests/test_config.zig",
+            "tests/test_connection_pool.zig",
+            "tests/test_http_server.zig",
+            "tests/test_jwt_verifier.zig",
+        };
+        inline for (test_files) |tf| {
+            const mod = b.createModule(.{ .root_source_file = .{ .src_path = .{ .owner = b, .sub_path = tf } }, .target = target, .optimize = optimize });
+            mod.addImport("app", app_mod);
+            const t = b.addTest(.{ .root_module = mod });
+            t.linkLibC();
+            t.linkSystemLibrary("nng");
+            const run_t = b.addRunArtifact(t);
+            test_step.dependOn(&run_t.step);
+        }
+    }
 }

@@ -1,17 +1,18 @@
 const std = @import("std");
-const ConfigManager = @import("../src/config.zig").ConfigManager;
-const ConnectionPool = @import("../src/connection_pool.zig").ConnectionPool;
+const app = @import("app");
+const ConfigManager = app.ConfigManager;
+const ConnectionPool = app.ConnectionPool;
 
 test "ConnectionPool - initialize and deinitialize" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
     
     // Load configuration
-    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.loadFromFile("config/proxy.toml");
     try config_manager.validate();
 
     var connection_pool = ConnectionPool.init(allocator, config_manager);
@@ -23,15 +24,15 @@ test "ConnectionPool - initialize and deinitialize" {
 }
 
 test "ConnectionPool - add and remove connections" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
     
     // Load configuration
-    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.loadFromFile("config/proxy.toml");
     try config_manager.validate();
 
     var connection_pool = ConnectionPool.init(allocator, config_manager);
@@ -47,7 +48,7 @@ test "ConnectionPool - add and remove connections" {
     var jwt_hash: [32]u8 = undefined;
     std.crypto.random.bytes(&jwt_hash);
 
-    const connection = ConnectionPool.Connection{
+    const connection = app.Connection{
         .id = 0,
         .topic_uuid = topic_uuid,
         .jwt_hash = jwt_hash,
@@ -67,7 +68,7 @@ test "ConnectionPool - add and remove connections" {
     };
 
     // Add the connection
-    const conn_id = try connection_pool.addConnection(connection);
+    const conn_id = try app.addConnection(&connection_pool, connection);
     try std.testing.expect(conn_id == 1);
     try std.testing.expect(connection_pool.getActiveConnectionCount() == 1);
 
@@ -80,15 +81,15 @@ test "ConnectionPool - add and remove connections" {
 }
 
 test "ConnectionPool - subscribe and unsubscribe from topics" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
     
     // Load configuration
-    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.loadFromFile("config/proxy.toml");
     try config_manager.validate();
 
     var connection_pool = ConnectionPool.init(allocator, config_manager);
@@ -104,7 +105,7 @@ test "ConnectionPool - subscribe and unsubscribe from topics" {
     var jwt_hash: [32]u8 = undefined;
     std.crypto.random.bytes(&jwt_hash);
 
-    const connection = ConnectionPool.Connection{
+    const connection = app.Connection{
         .id = 0,
         .topic_uuid = topic_uuid,
         .jwt_hash = jwt_hash,
@@ -124,7 +125,7 @@ test "ConnectionPool - subscribe and unsubscribe from topics" {
     };
 
     // Add the connection
-    const conn_id = try connection_pool.addConnection(connection);
+    const conn_id = try app.addConnection(&connection_pool, connection);
 
     // Subscribe to the topic
     try connection_pool.subscribeToTopic(conn_id, topic_uuid);

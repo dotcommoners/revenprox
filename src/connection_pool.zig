@@ -129,6 +129,40 @@ pub const SSEEvent = struct {
     timestamp: i64,
 };
 
+const RingBuffer = struct {
+    buffer: []SSEEvent,
+    capacity: usize,
+    head: usize,
+    tail: usize,
+    count: usize,
+    allocator: std.mem.Allocator,
+
+    pub fn init(allocator: std.mem.Allocator, capacity: usize) RingBuffer {
+        const buf = allocator.alloc(SSEEvent, capacity) catch unreachable;
+        @memset(buf, undefined);
+        return .{ .buffer = buf, .capacity = capacity, .head = 0, .tail = 0, .count = 0, .allocator = allocator };
+    }
+
+    pub fn deinit(self: *RingBuffer) void {
+        self.allocator.free(self.buffer);
+    }
+
+    pub fn enqueue(self: *RingBuffer, ev: SSEEvent) !void {
+        if (self.count == self.capacity) return error.BufferFull;
+        self.buffer[self.tail] = ev;
+        self.tail = (self.tail + 1) % self.capacity;
+        self.count += 1;
+    }
+
+    pub fn dequeue(self: *RingBuffer) !SSEEvent {
+        if (self.count == 0) return error.BufferEmpty;
+        const ev = self.buffer[self.head];
+        self.head = (self.head + 1) % self.capacity;
+        self.count -= 1;
+        return ev;
+    }
+};
+
 // ConnectionMetrics represents connection-related metrics
 pub const ConnectionMetrics = struct {
     active_connections: usize = 0,
@@ -140,6 +174,8 @@ pub const ConnectionMetrics = struct {
     connection_duration: f64 = 0.0,
     authentication_failures: usize = 0,
     rate_limit_exceeded: usize = 0,
+    queue_dropped: u64 = 0,
+    queue_overflow_disconnects: u64 = 0,
 
     pub fn init() ConnectionMetrics {
         return ConnectionMetrics{
@@ -152,6 +188,8 @@ pub const ConnectionMetrics = struct {
             .connection_duration = 0.0,
             .authentication_failures = 0,
             .rate_limit_exceeded = 0,
+            .queue_dropped = 0,
+            .queue_overflow_disconnects = 0,
         };
     }
 };
@@ -163,9 +201,9 @@ pub const ConnectionPool = struct {
     // Active connections
     connections: std.AutoHashMap(u64, Connection),
     // Topic subscribers
-    topic_subscribers: std.AutoHashMap([16]u8, std.ArrayList(u64)),
+    topic_subscribers: std.AutoHashMap([16]u8, std.ArrayListUnmanaged(u64)),
     // Subscription events for gossip
-    subscription_events: std.ArrayList(SubscriptionEvent),
+    subscription_events: std.ArrayListUnmanaged(SubscriptionEvent),
     // Metrics
     metrics: ConnectionMetrics,
     // Running state
@@ -176,23 +214,39 @@ pub const ConnectionPool = struct {
     cleanup_timer: ?std.Thread = null,
     // Cleanup thread running flag
     cleanup_thread_running: bool = false,
+    // Per-connection event queues
+    queues: std.AutoHashMap(u64, RingBuffer),
+    // Mutex for concurrent access
+    mu: std.Thread.Mutex = .{},
+    // Router callbacks
+    callback_ctx: ?*anyopaque = null,
+    on_subscribe: ?*const fn(*anyopaque, [16]u8) anyerror!void = null,
+    on_unsubscribe: ?*const fn(*anyopaque, [16]u8) anyerror!void = null,
+    on_broadcast: ?*const fn(*anyopaque, [16]u8, SSEEvent) anyerror!void = null,
 
     pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) ConnectionPool {
         return ConnectionPool{
             .allocator = allocator,
             .config = config,
             .connections = std.AutoHashMap(u64, Connection).init(allocator),
-            .topic_subscribers = std.AutoHashMap([16]u8, std.ArrayList(u64)).init(allocator),
-            .subscription_events = std.ArrayList(SubscriptionEvent).empty,
+            .topic_subscribers = std.AutoHashMap([16]u8, std.ArrayListUnmanaged(u64)).init(allocator),
+            .subscription_events = std.ArrayListUnmanaged(SubscriptionEvent){ .items = &[_]SubscriptionEvent{}, .capacity = 0 },
             .metrics = ConnectionMetrics.init(),
             .running = false,
             .next_connection_id = 1,
+            .queues = std.AutoHashMap(u64, RingBuffer).init(allocator),
         };
     }
 
     // Deinitialize the connection pool
     pub fn deinit(self: *ConnectionPool) void {
         // Clean up connections
+        var qi = self.queues.iterator();
+        while (qi.next()) |entry| {
+            var rb = entry.value_ptr.*;
+            rb.deinit();
+        }
+        self.queues.deinit();
         self.connections.deinit();
 
         // Clean up topic subscribers
@@ -215,7 +269,7 @@ pub const ConnectionPool = struct {
         std.debug.print("Starting connection pool\n", .{});
 
         // Initialize subscription events
-        self.subscription_events = std.ArrayList(SubscriptionEvent).empty;
+        self.subscription_events = std.ArrayListUnmanaged(SubscriptionEvent){ .items = &[_]SubscriptionEvent{}, .capacity = 0 };
 
         // Start connection cleanup timer
         self.cleanup_thread_running = true;
@@ -224,6 +278,20 @@ pub const ConnectionPool = struct {
 
         self.running = true;
         std.debug.print("Connection pool started successfully\n", .{});
+    }
+
+    // Set router callbacks
+    pub fn setRouterCallbacks(
+        self: *ConnectionPool,
+        ctx: ?*anyopaque,
+        on_sub: ?*const fn(*anyopaque, [16]u8) anyerror!void,
+        on_unsub: ?*const fn(*anyopaque, [16]u8) anyerror!void,
+        on_bcast: ?*const fn(*anyopaque, [16]u8, SSEEvent) anyerror!void,
+    ) void {
+        self.callback_ctx = ctx;
+        self.on_subscribe = on_sub;
+        self.on_unsubscribe = on_unsub;
+        self.on_broadcast = on_bcast;
     }
 
     // Stop the connection pool
@@ -245,7 +313,7 @@ pub const ConnectionPool = struct {
     fn cleanupLoop(self: *ConnectionPool) void {
         while (self.cleanup_thread_running) {
             // Sleep for the cleanup interval
-            std.time.sleep(self.config.config.http.connection_timeout_sec * std.time.ns_per_s);
+            std.posix.nanosleep(self.config.config.http.connection_timeout_sec, 0);
             
             // Clean up expired connections
             self.cleanupExpiredConnections() catch |err| {
@@ -269,7 +337,16 @@ pub const ConnectionPool = struct {
             // Remove connection from topic subscribers
             const topic = entry.value.topic_uuid;
             if (self.topic_subscribers.getPtr(topic)) |subscribers| {
-                _ = subscribers.remove(conn_id);
+                var idx_opt: ?usize = null;
+                for (subscribers.items, 0..) |id, i| {
+                    if (id == conn_id) { idx_opt = i; break; }
+                }
+                if (idx_opt) |i| {
+                    if (i < subscribers.items.len - 1) {
+                        @memcpy(subscribers.items[i .. subscribers.items.len - 1], subscribers.items[i + 1 .. subscribers.items.len]);
+                    }
+                    subscribers.items = subscribers.items[0 .. subscribers.items.len - 1];
+                }
                 // If no more subscribers for this topic, remove the set
                 if (subscribers.items.len == 0) {
                     _ = self.topic_subscribers.remove(topic);
@@ -293,12 +370,10 @@ pub const ConnectionPool = struct {
 
         // Update local subscription count
         const get_or_put_result = try self.topic_subscribers.getOrPut(topic);
-        if (get_or_put_result.found_existing) {
-            try get_or_put_result.value_ptr.append(self.allocator, conn_id);
-        } else {
-            get_or_put_result.value_ptr.* = std.ArrayList(u64).init(self.allocator);
-            try get_or_put_result.value_ptr.append(self.allocator, conn_id);
+        if (!get_or_put_result.found_existing) {
+            get_or_put_result.value_ptr.* = std.ArrayListUnmanaged(u64){ .items = &[_]u64{}, .capacity = 0 };
         }
+        try get_or_put_result.value_ptr.append(self.allocator, conn_id);
 
         // Create subscription event
         const event = SubscriptionEvent{
@@ -310,6 +385,13 @@ pub const ConnectionPool = struct {
 
         // Add to subscription events
         try self.subscription_events.append(self.allocator, event);
+
+        // Notify router
+        if (self.on_subscribe) |cb| {
+            cb(self.callback_ctx.?, topic) catch |err| {
+                std.debug.print("Router subscribe callback error: {}\n", .{err});
+            };
+        }
 
         std.debug.print("Successfully subscribed to topic\n", .{});
     }
@@ -324,8 +406,18 @@ pub const ConnectionPool = struct {
 
         // Update local subscription count
         if (self.topic_subscribers.getPtr(topic)) |subscribers| {
-            _ = subscribers.remove(conn_id);
-            if (subscribers.items.len == 0) {
+            var idx_opt: ?usize = null;
+            for (subscribers.items, 0..) |id, i| {
+                if (id == conn_id) { idx_opt = i; break; }
+            }
+            if (idx_opt) |i| {
+                if (i < subscribers.items.len - 1) {
+                    @memcpy(subscribers.items[i .. subscribers.items.len - 1], subscribers.items[i + 1 .. subscribers.items.len]);
+                }
+                subscribers.items = subscribers.items[0 .. subscribers.items.len - 1];
+            }
+            const new_count: usize = subscribers.items.len;
+            if (new_count == 0) {
                 _ = self.topic_subscribers.remove(topic);
             }
 
@@ -333,12 +425,19 @@ pub const ConnectionPool = struct {
             const event = SubscriptionEvent{
                 .topic_id = topic,
                 .proxy_id = self.config.config.proxy_id orelse "unknown",
-                .subscriber_count = @as(u32, @intCast(subscribers.items.len)),
+                .subscriber_count = @as(u32, @intCast(new_count)),
                 .timestamp = std.time.timestamp(),
             };
 
-            // Add to subscription events
-            try self.subscription_events.append(self.allocator, event);
+        // Add to subscription events
+        try self.subscription_events.append(self.allocator, event);
+
+        // Notify router
+        if (self.on_unsubscribe) |cb| {
+            cb(self.callback_ctx.?, topic) catch |err| {
+                std.debug.print("Router unsubscribe callback error: {}\n", .{err});
+            };
+        }
         } else {
             return error.NotSubscribed;
         }
@@ -355,16 +454,35 @@ pub const ConnectionPool = struct {
         std.debug.print("Broadcasting message to topic: {any}\n", .{topic});
 
         // Get all subscribers for the topic
-        const subscribers = self.topic_subscribers.get(topic) orelse return;
+        var to_disconnect = std.ArrayListUnmanaged(u64){ .items = &[_]u64{}, .capacity = 0 };
+        self.mu.lock();
+        const subscribers = self.topic_subscribers.get(topic) orelse { self.mu.unlock(); return; };
 
         // Send the event to each subscriber
         for (subscribers.items) |conn_id| {
             if (self.connections.getPtr(conn_id)) |conn| {
                 // Add event to connection's message queue
-                // conn.message_queue.enqueue(event) catch |err| {
-                //     std.debug.print("Error enqueueing message for connection {}: {}\n", .{ conn_id, err });
-                //     continue;
-                // };
+                if (self.queues.getPtr(conn_id)) |q| {
+                    if (q.enqueue(event)) | _ | {} else |_| {
+                        switch (self.config.config.http.backpressure_policy) {
+                            .drop_newest => {
+                                self.metrics.queue_dropped += 1;
+                                continue;
+                            },
+                            .drop_oldest => {
+                                _ = q.dequeue() catch {};
+                                if (q.enqueue(event)) |_| {} else |_| {
+                                    self.metrics.queue_dropped += 1;
+                                    continue;
+                                }
+                            },
+                            .disconnect => {
+                                self.metrics.queue_overflow_disconnects += 1;
+                                try to_disconnect.append(self.allocator, conn_id);
+                            },
+                        }
+                    }
+                }
 
                 // Update connection statistics
                 conn.messages_sent += 1;
@@ -380,6 +498,18 @@ pub const ConnectionPool = struct {
         }
 
         std.debug.print("Message broadcasted to {} subscribers\n", .{subscribers.items.len});
+        self.mu.unlock();
+        // Disconnect overflowed connections
+        for (to_disconnect.items) |cid| {
+            self.removeConnection(cid) catch {};
+        }
+
+        // Publish event via router if configured
+        if (self.on_broadcast) |cb| {
+            cb(self.callback_ctx.?, topic, event) catch |err| {
+                std.debug.print("Router broadcast callback error: {}\n", .{err});
+            };
+        }
     }
 
     // Clean up expired connections
@@ -455,3 +585,95 @@ pub const ConnectionPool = struct {
         return subscribers.items.len;
     }
 };
+
+// Convenience free functions for external callers avoiding method-call sugar quirks
+pub fn addConnection(pool: *ConnectionPool, conn: Connection) !u64 {
+    if (!pool.running) return error.NotRunning;
+
+    // Assign a unique ID to the connection
+    pool.mu.lock();
+    const conn_id = pool.next_connection_id;
+    pool.next_connection_id += 1;
+
+    // Add the connection to the pool
+    try pool.connections.put(conn_id, conn);
+    // Initialize queue for this connection
+    const rb = RingBuffer.init(pool.allocator, conn.max_message_queue_size);
+    try pool.queues.put(conn_id, rb);
+
+    // Update metrics
+    pool.metrics.active_connections += 1;
+    pool.metrics.total_connections += 1;
+
+    std.debug.print("Added connection with ID: {}\n", .{conn_id});
+    pool.mu.unlock();
+    return conn_id;
+}
+
+pub fn removeConnection(pool: *ConnectionPool, conn_id: u64) !void {
+    if (!pool.running) return error.NotRunning;
+
+    std.debug.print("Removing connection with ID: {}\n", .{conn_id});
+
+    pool.mu.lock();
+    if (pool.connections.fetchRemove(conn_id)) |entry| {
+        const topic = entry.value.topic_uuid;
+        if (pool.queues.fetchRemove(conn_id)) |qentry| {
+            var rb = qentry.value;
+            rb.deinit();
+        }
+        if (pool.topic_subscribers.getPtr(topic)) |subscribers| {
+            var idx: ?usize = null;
+            for (subscribers.items, 0..) |id, i| {
+                if (id == conn_id) { idx = i; break; }
+            }
+            if (idx) |i| {
+                _ = subscribers.orderedRemove(i);
+            }
+            if (subscribers.items.len == 0) {
+                _ = pool.topic_subscribers.remove(topic);
+            }
+        }
+        pool.metrics.active_connections -= 1;
+        pool.mu.unlock();
+    } else {
+        pool.mu.unlock();
+        return error.ConnectionNotFound;
+    }
+
+    std.debug.print("Removed connection with ID: {}\n", .{conn_id});
+}
+
+pub fn subscribeToTopic(pool: *ConnectionPool, conn_id: u64, topic: [16]u8) !void {
+    if (!pool.running) return error.NotRunning;
+
+    std.debug.print("Subscribing to topic: {any}\n", .{topic});
+
+    pool.mu.lock();
+    const get_or_put_result = try pool.topic_subscribers.getOrPut(topic);
+    if (!get_or_put_result.found_existing) {
+        get_or_put_result.value_ptr.* = std.ArrayListUnmanaged(u64){ .items = &[_]u64{}, .capacity = 0 };
+    }
+    try get_or_put_result.value_ptr.append(pool.allocator, conn_id);
+
+    const event = SubscriptionEvent{
+        .topic_id = topic,
+        .proxy_id = pool.config.config.proxy_id orelse "unknown",
+        .subscriber_count = @as(u32, @intCast(get_or_put_result.value_ptr.items.len)),
+        .timestamp = std.time.timestamp(),
+    };
+    try pool.subscription_events.append(pool.allocator, event);
+    pool.mu.unlock();
+
+    std.debug.print("Successfully subscribed to topic\n", .{});
+}
+
+pub fn popEvent(pool: *ConnectionPool, conn_id: u64) !?SSEEvent {
+    pool.mu.lock();
+    defer pool.mu.unlock();
+    if (pool.queues.getPtr(conn_id)) |q| {
+        const ev = q.dequeue() catch return null;
+        return ev;
+    }
+    return error.ConnectionNotFound;
+}

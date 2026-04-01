@@ -1,17 +1,18 @@
 const std = @import("std");
-const ConfigManager = @import("../src/config.zig").ConfigManager;
-const JWTVerifier = @import("../src/jwt_verifier.zig").JWTVerifier;
+const app = @import("app");
+const ConfigManager = app.ConfigManager;
+const JWTVerifier = app.JWTVerifier;
 
 test "JWTVerifier - initialize and deinitialize" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
     
     // Load configuration
-    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.loadFromFile("config/proxy.toml");
     try config_manager.validate();
 
     var jwt_verifier = JWTVerifier.init(allocator, config_manager);
@@ -23,15 +24,15 @@ test "JWTVerifier - initialize and deinitialize" {
 }
 
 test "JWTVerifier - verify valid token" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
     
     // Load configuration
-    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.loadFromFile("config/proxy.toml");
     try config_manager.validate();
 
     var jwt_verifier = JWTVerifier.init(allocator, config_manager);

@@ -99,14 +99,7 @@ pub const NNGWrapper = struct {
             self.connection_count += 1;
         }
 
-        // Subscribe to all topics
-        const subscribe_result = nng.nng_setopt(self.sub_socket, nng.NNG_OPT_SUB_SUBSCRIBE, "".ptr, 0);
-        if (subscribe_result != 0) {
-            std.debug.print("Failed to subscribe to topics: {}\n", .{subscribe_result});
-            _ = nng.nng_close(self.pub_socket);
-            _ = nng.nng_close(self.sub_socket);
-            return error.NNGError;
-        }
+        // Omit global subscribe-all; rely on explicit topic subscriptions
 
         self.running = true;
         std.debug.print("NNG wrapper started successfully\n", .{});
@@ -216,6 +209,38 @@ pub const NNGWrapper = struct {
         std.debug.print("Message received successfully\n", .{});
 
         return result;
+    }
+
+    pub const Received = struct {
+        topic: [16]u8,
+        payload: []const u8,
+    };
+
+    // Receive any message and return topic + payload
+    pub fn receiveAny(self: *NNGWrapper) !Received {
+        if (!self.running) return error.NotRunning;
+        var msg: ?*nng.nng_msg = null;
+        const recv_result = nng.nng_recvmsg(self.sub_socket, &msg, 0);
+        if (recv_result != 0) return error.NNGError;
+        const header_any = nng.nng_msg_header(msg.?);
+        const header_len = nng.nng_msg_header_len(msg.?);
+        if (header_len < 16) {
+            nng.nng_msg_free(msg.?);
+            return error.InvalidHeader;
+        }
+        var topic_buf: [16]u8 = undefined;
+        const hdr_ptr = @as([*]const u8, @ptrCast(header_any));
+        const hdr_slice = hdr_ptr[0..header_len];
+        @memcpy(&topic_buf, hdr_slice[0..16]);
+        const payload_any = nng.nng_msg_body(msg.?);
+        const payload_len = nng.nng_msg_len(msg.?);
+        const payload_ptr = @as([*]const u8, @ptrCast(payload_any));
+        const payload_slice = payload_ptr[0..payload_len];
+        const dup = try self.allocator.dupe(u8, payload_slice);
+        self.messages_received += 1;
+        self.bytes_received += @as(u64, @intCast(payload_len));
+        nng.nng_msg_free(msg.?);
+        return Received{ .topic = topic_buf, .payload = dup };
     }
 
     // Subscribe to a topic

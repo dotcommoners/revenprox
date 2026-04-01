@@ -26,7 +26,7 @@ WORKDIR /app
 COPY --from=builder /app/zig-out/bin/sse-proxy ./sse-proxy
 
 # Copy configuration
-COPY --from=builder /app/config/proxy.yaml ./config/proxy.yaml
+COPY --from=builder /app/config/proxy.toml ./config/proxy.toml
 
 # Change ownership to non-root user
 RUN chown -R sseproxy:sseproxy /app

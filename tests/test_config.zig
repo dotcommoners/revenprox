@@ -1,15 +1,16 @@
 const std = @import("std");
-const ConfigManager = @import("../src/config.zig").ConfigManager;
+const app = @import("app");
+const ConfigManager = app.ConfigManager;
 
 test "ConfigManager - load and validate config" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
 
-    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.loadFromFile("config/proxy.toml");
     try config_manager.validate();
 
     try std.testing.expect(config_manager.config.log_level == .info);
@@ -17,9 +18,9 @@ test "ConfigManager - load and validate config" {
 }
 
 test "ConfigManager - invalid config file" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
 
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();

@@ -2,6 +2,7 @@ const std = @import("std");
 const ConfigManager = @import("config.zig").ConfigManager;
 const HTTPServer = @import("http_server.zig").HTTPServer;
 const ConnectionPool = @import("connection_pool.zig").ConnectionPool;
+const PoolSSEEvent = @import("connection_pool.zig").SSEEvent;
 const JWTVerifier = @import("jwt_verifier.zig").JWTVerifier;
 const TopicRouter = @import("topic_router.zig").TopicRouter;
 const MetricsCollector = @import("metrics.zig").MetricsCollector;
@@ -20,7 +21,7 @@ pub fn main() anyerror!void {
     defer config_manager.deinit();
     
     // Load configuration
-    try config_manager.loadFromFile("config/proxy.yaml");
+    try config_manager.loadFromFile("config/proxy.toml");
     
     // Validate configuration
     try config_manager.validate();
@@ -30,9 +31,16 @@ pub fn main() anyerror!void {
     std.debug.print("Log level: {s}\n", .{@tagName(config_manager.config.log_level)});
     std.debug.print("HTTP bind address: {s}\n", .{config_manager.config.http.bind_address});
     
+    // Initialize metrics collector
+    var metrics = MetricsCollector.init(allocator, config_manager);
+    defer metrics.deinit();
+    try metrics.start();
+
     // Initialize connection pool
     var connection_pool = ConnectionPool.init(allocator, config_manager);
     defer connection_pool.deinit();
+    // Start connection pool so it can accept connections
+    try connection_pool.start();
     
     // Initialize JWT verifier
     var jwt_verifier = JWTVerifier.init(allocator, config_manager);
@@ -42,8 +50,52 @@ pub fn main() anyerror!void {
     var topic_router = TopicRouter.init(allocator, config_manager);
     // No need to deinit TopicRouter as it doesn't allocate any memory that needs cleanup
     
+    // Wire connection pool to topic router via callbacks
+    const Ctx = struct {
+        router: *TopicRouter,
+    };
+    var ctx = Ctx{ .router = &topic_router };
+    const on_sub: *const fn(*anyopaque, [16]u8) anyerror!void = struct {
+        fn f(pctx: *anyopaque, topic: [16]u8) !void {
+            const c: *Ctx = @ptrCast(@alignCast(pctx));
+            try c.router.subscribeToTopic(0, topic);
+        }
+    }.f;
+    const on_unsub: *const fn(*anyopaque, [16]u8) anyerror!void = struct {
+        fn f(pctx: *anyopaque, topic: [16]u8) !void {
+            const c: *Ctx = @ptrCast(@alignCast(pctx));
+            try c.router.unsubscribeFromTopic(0, topic);
+        }
+    }.f;
+    const on_bcast: *const fn(*anyopaque, [16]u8, PoolSSEEvent) anyerror!void = struct {
+        fn f(pctx: *anyopaque, topic: [16]u8, event: PoolSSEEvent) !void {
+            const c: *Ctx = @ptrCast(@alignCast(pctx));
+            // Convert event to router SSEEvent
+            const r_event = @import("topic_router.zig").SSEEvent{
+                .id = event.id,
+                .event_type = event.event_type,
+                .data = event.data,
+                .timestamp = event.timestamp,
+            };
+            try c.router.broadcastToTopic(topic, r_event);
+        }
+    }.f;
+    connection_pool.setRouterCallbacks(@ptrCast(&ctx), on_sub, on_unsub, on_bcast);
+
+    // Router inbound -> pool broadcast
+    const RCtx = struct { pool: *ConnectionPool };
+    var rctx = RCtx{ .pool = &connection_pool };
+    const inbound_cb: *const fn(*anyopaque, [16]u8, []const u8) anyerror!void = struct {
+        fn f(p: *anyopaque, topic: [16]u8, payload: []const u8) !void {
+            const c: *RCtx = @ptrCast(@alignCast(p));
+            const ev = PoolSSEEvent{ .id = null, .event_type = null, .data = payload, .timestamp = std.time.timestamp() };
+            try c.pool.broadcastToTopic(topic, ev);
+        }
+    }.f;
+    topic_router.setInboundCallback(@ptrCast(&rctx), inbound_cb);
+
     // Initialize HTTP server
-    var http_server = HTTPServer.init(allocator, config_manager, &connection_pool, &jwt_verifier);
+    var http_server = HTTPServer.init(allocator, config_manager, &connection_pool, &jwt_verifier, &metrics);
     
     // Start the topic router
     try topic_router.start();
@@ -59,6 +111,12 @@ pub fn main() anyerror!void {
     
     // Stop the topic router
     try topic_router.stop();
+
+    // Stop the connection pool
+    try connection_pool.stop();
+
+    // Stop metrics
+    try metrics.stop();
     
     // TODO: Initialize all other components
     // TODO: Start main event loop
@@ -71,16 +129,16 @@ test "basic functionality" {
 
 // Test for configuration manager
 test "config manager initialization" {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
-    
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
-    
-    try config_manager.loadFromFile("config/proxy.yaml");
+
+    try config_manager.loadFromFile("config/proxy.toml");
     try config_manager.validate();
-    
+
     try std.testing.expect(config_manager.config.log_level == .info);
     try std.testing.expect(std.mem.eql(u8, config_manager.config.http.bind_address, "0.0.0.0:8080"));
 }

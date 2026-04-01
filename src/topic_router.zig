@@ -91,6 +91,9 @@ pub const TopicRouter = struct {
     allocator: std.mem.Allocator,
     nng_wrapper: ?*NNGWrapper.NNGWrapper = null,
     running: bool,
+    recv_thread: ?std.Thread = null,
+    inbound_ctx: ?*anyopaque = null,
+    on_inbound: ?*const fn(*anyopaque, [16]u8, []const u8) anyerror!void = null,
 
     pub fn init(allocator: std.mem.Allocator, config: ConfigManager.ConfigManager) TopicRouter {
         return TopicRouter{
@@ -136,6 +139,9 @@ pub const TopicRouter = struct {
         }
 
         self.running = true;
+
+        // Start receive loop
+        self.recv_thread = try std.Thread.spawn(.{}, recvLoop, .{ self });
         std.debug.print("NNG topic router started successfully\n", .{});
     }
 
@@ -147,9 +153,20 @@ pub const TopicRouter = struct {
 
         std.debug.print("Stopping NNG topic router\n", .{});
 
-        // Stop the NNG wrapper
+        // Signal receive loop to exit and stop sockets to unblock
+        self.running = false;
         if (self.nng_wrapper) |wrapper| {
             try wrapper.stop();
+        }
+
+        // Join receive thread if running
+        if (self.recv_thread) |t| {
+            t.join();
+            self.recv_thread = null;
+        }
+
+        // Destroy wrapper after thread has stopped
+        if (self.nng_wrapper) |wrapper| {
             self.allocator.destroy(wrapper);
             self.nng_wrapper = null;
         }
@@ -164,6 +181,26 @@ pub const TopicRouter = struct {
 
         self.running = false;
         std.debug.print("NNG topic router stopped\n", .{});
+    }
+
+    pub fn setInboundCallback(self: *TopicRouter, ctx: ?*anyopaque, cb: ?*const fn(*anyopaque, [16]u8, []const u8) anyerror!void) void {
+        self.inbound_ctx = ctx;
+        self.on_inbound = cb;
+    }
+
+    fn recvLoop(self: *TopicRouter) void {
+        while (self.running) {
+            if (self.nng_wrapper) |w| {
+                const rec = w.receiveAny() catch {
+                    continue;
+                };
+                if (self.on_inbound) |cb| {
+                    cb(self.inbound_ctx.?, rec.topic, rec.payload) catch {};
+                }
+                // free payload copy
+                self.allocator.free(rec.payload);
+            }
+        }
     }
 
     // Subscribe to a topic
