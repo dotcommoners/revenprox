@@ -236,7 +236,7 @@ test "connection manager ring buffer functionality" {
     const allocator = gpa.allocator();
 
     // Initialize ring buffer
-    var ring_buffer = connection_manager.RingBuffer.init(allocator, 5);
+    var ring_buffer = try connection_manager.RingBuffer.init(allocator, 5);
     defer ring_buffer.deinit();
 
     // Test that the buffer is initially empty

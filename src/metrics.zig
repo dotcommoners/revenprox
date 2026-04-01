@@ -82,8 +82,8 @@ pub const Histogram = struct {
     count: u64,
     sum: f64,
 
-    pub fn init(allocator: std.mem.Allocator, bucket_bounds: []const f64) Histogram {
-        const buckets = allocator.alloc(HistogramBucket, bucket_bounds.len + 1) catch unreachable;
+    pub fn init(allocator: std.mem.Allocator, bucket_bounds: []const f64) !Histogram {
+        const buckets = try allocator.alloc(HistogramBucket, bucket_bounds.len + 1);
         
         // Initialize buckets
         for (bucket_bounds, 0..) |bound, i| {
@@ -378,7 +378,7 @@ pub const MetricsCollector = struct {
         } else {
             // Create default histogram with common bucket boundaries
             const bucket_bounds = [_]f64{ 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0 };
-            get_or_put_result.value_ptr.* = Histogram.init(self.allocator, &bucket_bounds);
+            get_or_put_result.value_ptr.* = try Histogram.init(self.allocator, &bucket_bounds);
             get_or_put_result.value_ptr.observe(value);
         }
 

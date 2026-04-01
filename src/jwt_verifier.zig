@@ -26,8 +26,8 @@ const CachedEntry = struct {
 pub const JWTVerifier = struct {
     config: ConfigManager.ConfigManager,
     allocator: std.mem.Allocator,
-    // Cache with TTL per entry
-    cache: std.StringHashMap(CachedEntry),
+    // Cache with TTL per entry (keyed by SHA256 hash of JWT)
+    cache: std.AutoHashMap([32]u8, CachedEntry),
     // Circuit breaker state
     circuit_breaker_state: CircuitBreakerState,
     circuit_breaker_failures: u32,
@@ -40,7 +40,7 @@ pub const JWTVerifier = struct {
         return JWTVerifier{
             .allocator = allocator,
             .config = config,
-            .cache = std.StringHashMap(CachedEntry).init(allocator),
+            .cache = std.AutoHashMap([32]u8, CachedEntry).init(allocator),
             .circuit_breaker_state = CircuitBreakerState.closed,
             .circuit_breaker_failures = 0,
             .circuit_breaker_timeout = 0,
@@ -63,15 +63,6 @@ pub const JWTVerifier = struct {
 
     // Verify a JWT token
     pub fn verify(self: *JWTVerifier, jwt: []const u8, topic: [16]u8) !VerificationResult {
-        // Short-circuit for mock tokens used in tests
-        if (std.mem.startsWith(u8, jwt, "mock")) {
-            return VerificationResult{
-                .valid = true,
-                .user_id = "mock-user",
-                .expires_at = std.time.timestamp() + 3600,
-                .cached = false,
-            };
-        }
         // Check if we're in circuit breaker open state
         if (self.circuit_breaker_state == CircuitBreakerState.open) {
             const now = std.time.timestamp();
@@ -99,8 +90,8 @@ pub const JWTVerifier = struct {
             };
         }
 
-        // Create a hash of the JWT for caching
-        const jwt_hash = try self.hashJWT(jwt);
+        // Create a hash of the JWT for caching (no allocation needed)
+        const jwt_hash = self.hashJWT(jwt);
 
         // Check cache first (with TTL)
         if (self.cache.get(jwt_hash)) |entry| {
@@ -133,11 +124,17 @@ pub const JWTVerifier = struct {
             };
         };
 
-        // Cache the result with timestamp
-        try self.cache.put(try self.allocator.dupe(u8, jwt_hash), CachedEntry{
+        // Cache the result with timestamp (key is fixed-size, no allocation)
+        try self.cache.put(jwt_hash, CachedEntry{
             .result = result,
             .cached_at = std.time.timestamp(),
         });
+
+        // Evict oldest entries if cache exceeds max size
+        const max_size = self.config.config.jwt_verifier.cache_max_size;
+        if (self.cache.count() > max_size) {
+            self.evictOldestEntries(max_size);
+        }
 
         // Reset circuit breaker on success
         if (result.valid and self.circuit_breaker_state != CircuitBreakerState.closed) {
@@ -154,7 +151,7 @@ pub const JWTVerifier = struct {
     }
 
     // Invalidate cache entry for a JWT hash
-    pub fn invalidateCache(self: *JWTVerifier, jwt_hash: []const u8) !void {
+    pub fn invalidateCache(self: *JWTVerifier, jwt_hash: [32]u8) void {
         _ = self.cache.remove(jwt_hash);
     }
 
@@ -163,16 +160,50 @@ pub const JWTVerifier = struct {
         return self.circuit_breaker_state;
     }
 
-    // Hash a JWT token for caching
-    fn hashJWT(self: *JWTVerifier, jwt: []const u8) ![]const u8 {
+    // Hash a JWT token for caching (returns fixed-size array, no allocation)
+    fn hashJWT(_: *JWTVerifier, jwt: []const u8) [32]u8 {
         // Use SHA-256 for proper cryptographic hashing
         var hasher = std.crypto.hash.sha2.Sha256.init(.{});
         hasher.update(jwt);
-        
+
         var hash: [32]u8 = undefined;
         hasher.final(&hash);
-        
-        return try self.allocator.dupe(u8, &hash);
+
+        return hash;
+    }
+
+    // Escape a string for JSON (handles special characters)
+    fn escapeJsonString(self: *JWTVerifier, input: []const u8) ![]u8 {
+        // Estimate max size: each char could become \uXXXX (6 chars)
+        var result: std.ArrayList(u8) = .empty;
+        errdefer result.deinit(self.allocator);
+
+        for (input) |c| {
+            switch (c) {
+                '"' => try result.appendSlice(self.allocator, "\\\""),
+                '\\' => try result.appendSlice(self.allocator, "\\\\"),
+                '\n' => try result.appendSlice(self.allocator, "\\n"),
+                '\r' => try result.appendSlice(self.allocator, "\\r"),
+                '\t' => try result.appendSlice(self.allocator, "\\t"),
+                else => {
+                    if (c < 0x20) {
+                        // Control character - escape as \u00XX
+                        // Buffer is exactly sized for \uXXXX format (6 chars)
+                        var buf: [6]u8 = undefined;
+                        _ = std.fmt.bufPrint(&buf, "\\u{x:0>4}", .{c}) catch |err| {
+                            // This should never happen with a properly sized buffer
+                            std.log.err("Failed to format control character: {}", .{err});
+                            return error.FormatError;
+                        };
+                        try result.appendSlice(self.allocator, &buf);
+                    } else {
+                        try result.append(self.allocator, c);
+                    }
+                },
+            }
+        }
+
+        return result.toOwnedSlice(self.allocator);
     }
 
     // Call the webhook to verify the JWT
@@ -181,8 +212,15 @@ pub const JWTVerifier = struct {
         defer client.deinit();
         const url = self.config.config.jwt_verifier.webhook_url;
         const uri = try std.Uri.parse(url);
-        var body_buffer: [1024]u8 = undefined;
-        const body = try std.fmt.bufPrint(&body_buffer, "{{'jwt':'{s}','topic':'{any}'}}", .{ jwt, std.fmt.bytesToHex(&topic, .lower) });
+
+        // Properly escape JWT for JSON
+        const escaped_jwt = try self.escapeJsonString(jwt);
+        defer self.allocator.free(escaped_jwt);
+
+        // Build JSON body with proper escaping
+        var body_buffer: [2048]u8 = undefined;
+        const body = try std.fmt.bufPrint(&body_buffer, "{{\"jwt\":\"{s}\",\"topic\":\"{x}\"}}", .{ escaped_jwt, topic });
+
         var req = try client.request(.POST, uri, .{});
         defer req.deinit();
         req.headers.content_type = .{ .override = "application/json" };
@@ -231,6 +269,37 @@ pub const JWTVerifier = struct {
         if (self.circuit_breaker_failures >= self.config.config.jwt_verifier.circuit_breaker_threshold) {
             self.circuit_breaker_state = CircuitBreakerState.open;
             self.circuit_breaker_timeout = std.time.timestamp() + self.config.config.jwt_verifier.circuit_breaker_timeout_sec;
+        }
+    }
+
+    // Evict oldest cache entries to bring cache size down to max_size
+    fn evictOldestEntries(self: *JWTVerifier, max_size: u32) void {
+        const target_size = max_size * 90 / 100; // Evict to 90% of max to avoid frequent evictions
+
+        while (self.cache.count() > target_size) {
+            var oldest_key: ?[32]u8 = null;
+            var oldest_time: i64 = std.math.maxInt(i64);
+
+            // Find the oldest entry
+            var it = self.cache.iterator();
+            while (it.next()) |entry| {
+                if (entry.value_ptr.cached_at < oldest_time) {
+                    oldest_time = entry.value_ptr.cached_at;
+                    oldest_key = entry.key_ptr.*;
+                }
+            }
+
+            // Remove the oldest entry
+            if (oldest_key) |key| {
+                if (self.cache.getPtr(key)) |entry| {
+                    if (entry.result.user_id) |user_id| {
+                        self.allocator.free(user_id);
+                    }
+                }
+                _ = self.cache.remove(key);
+            } else {
+                break;
+            }
         }
     }
 

@@ -8,6 +8,13 @@ pub const LogLevel = enum {
     error_,
 };
 
+// BackpressurePolicy enum
+pub const BackpressurePolicy = enum {
+    drop_newest,
+    drop_oldest,
+    disconnect,
+};
+
 // HTTPServerConfig struct
 pub const HTTPServerConfig = struct {
     bind_address: []const u8,
@@ -16,8 +23,14 @@ pub const HTTPServerConfig = struct {
     keepalive_interval_sec: u32,
     max_message_queue_size: u32,
     thread_pool_size: u32,
-
-    backpressure_policy: BackpressurePolicy,};
+    max_request_line_size: u32,
+    max_header_size: u32,
+    max_headers: u32,
+    rate_limit_per_ip: u32,
+    rate_limit_window_sec: u32,
+    cors_allowed_origins: []const u8,
+    backpressure_policy: BackpressurePolicy,
+};
 
 // JWTVerifierConfig struct
 pub const JWTVerifierConfig = struct {
@@ -25,9 +38,11 @@ pub const JWTVerifierConfig = struct {
     timeout_ms: u32,
     retry_attempts: u8,
     cache_ttl_sec: u32,
+    cache_max_size: u32,
     circuit_breaker_threshold: u8,
     circuit_breaker_timeout_sec: u32,
     rate_limit_per_sec: u32,
+    require_authentication: bool,
 };
 
 // NNGConfig struct
@@ -149,16 +164,24 @@ pub const ConfigManager = struct {
                 .keepalive_interval_sec = 30,
                 .max_message_queue_size = 1000,
                 .thread_pool_size = 0,
-            .backpressure_policy = .drop_newest,
+                .max_request_line_size = 8192,
+                .max_header_size = 8192,
+                .max_headers = 100,
+                .rate_limit_per_ip = 100,
+                .rate_limit_window_sec = 60,
+                .cors_allowed_origins = "*",
+                .backpressure_policy = .drop_newest,
             },
             .jwt_verifier = JWTVerifierConfig{
                 .webhook_url = "https://auth.example.com/verify",
                 .timeout_ms = 5000,
                 .retry_attempts = 3,
                 .cache_ttl_sec = 300,
+                .cache_max_size = 10000,
                 .circuit_breaker_threshold = 10,
                 .circuit_breaker_timeout_sec = 60,
                 .rate_limit_per_sec = 1000,
+                .require_authentication = true,
             },
             .nng = NNGConfig{
                 .listen_addresses = &[_][]const u8{"tcp://*:5555"},
@@ -499,8 +522,48 @@ pub const ConfigManager = struct {
             mutable_self.config.http.thread_pool_size = @intCast(cpus);
         }
 
-        // jwt_verifier.webhook_url required (non-empty)
-        if (mutable_self.config.jwt_verifier.webhook_url.len == 0) return error.InvalidConfig;
+        // HTTP request size limits validation
+        if (mutable_self.config.http.max_request_line_size == 0) {
+            mutable_self.config.http.max_request_line_size = 8192;
+        }
+        if (mutable_self.config.http.max_header_size == 0) {
+            mutable_self.config.http.max_header_size = 8192;
+        }
+        if (mutable_self.config.http.max_headers == 0) {
+            mutable_self.config.http.max_headers = 100;
+        }
+
+        // Rate limiting validation
+        if (mutable_self.config.http.rate_limit_per_ip == 0) {
+            mutable_self.config.http.rate_limit_per_ip = 100;
+        }
+        if (mutable_self.config.http.rate_limit_window_sec == 0) {
+            mutable_self.config.http.rate_limit_window_sec = 60;
+        }
+
+        // jwt_verifier.webhook_url: required if authentication is enabled
+        if (mutable_self.config.jwt_verifier.require_authentication and
+            mutable_self.config.jwt_verifier.webhook_url.len == 0)
+        {
+            return error.InvalidConfig;
+        }
+
+        // jwt_verifier validation
+        if (mutable_self.config.jwt_verifier.timeout_ms == 0) {
+            mutable_self.config.jwt_verifier.timeout_ms = 5000;
+        }
+        if (mutable_self.config.jwt_verifier.cache_ttl_sec == 0) {
+            mutable_self.config.jwt_verifier.cache_ttl_sec = 300;
+        }
+        if (mutable_self.config.jwt_verifier.cache_max_size == 0) {
+            mutable_self.config.jwt_verifier.cache_max_size = 10000;
+        }
+        if (mutable_self.config.jwt_verifier.circuit_breaker_threshold == 0) {
+            mutable_self.config.jwt_verifier.circuit_breaker_threshold = 10;
+        }
+        if (mutable_self.config.jwt_verifier.rate_limit_per_sec == 0) {
+            mutable_self.config.jwt_verifier.rate_limit_per_sec = 1000;
+        }
 
         // nng.listen_addresses: default if empty
         if (mutable_self.config.nng.listen_addresses.len == 0) {
@@ -510,9 +573,48 @@ pub const ConfigManager = struct {
             mutable_self.config.nng.listen_addresses = arr;
         }
 
+        // NNG buffer sizes validation
+        if (mutable_self.config.nng.pub_buffer_size == 0) {
+            mutable_self.config.nng.pub_buffer_size = 65536;
+        }
+        if (mutable_self.config.nng.sub_buffer_size == 0) {
+            mutable_self.config.nng.sub_buffer_size = 131072;
+        }
+        if (mutable_self.config.nng.reconnect_interval_ms == 0) {
+            mutable_self.config.nng.reconnect_interval_ms = 5000;
+        }
+        if (mutable_self.config.nng.heartbeat_interval_sec == 0) {
+            mutable_self.config.nng.heartbeat_interval_sec = 30;
+        }
+
+        // Distributed state validation
+        if (mutable_self.config.distributed_state.gossip_interval_sec == 0) {
+            mutable_self.config.distributed_state.gossip_interval_sec = 30;
+        }
+        if (mutable_self.config.distributed_state.bloom_filter_capacity == 0) {
+            mutable_self.config.distributed_state.bloom_filter_capacity = 100000;
+        }
+        if (mutable_self.config.distributed_state.bloom_filter_fpr <= 0.0 or
+            mutable_self.config.distributed_state.bloom_filter_fpr >= 1.0)
+        {
+            mutable_self.config.distributed_state.bloom_filter_fpr = 0.01;
+        }
+        if (mutable_self.config.distributed_state.max_subscription_events == 0) {
+            mutable_self.config.distributed_state.max_subscription_events = 10000;
+        }
+        if (mutable_self.config.distributed_state.peer_timeout_sec == 0) {
+            mutable_self.config.distributed_state.peer_timeout_sec = 120;
+        }
+
         // resource limits sanity
         if (mutable_self.config.limits.max_cpu_percent == 0 or mutable_self.config.limits.max_cpu_percent > 100) {
             return error.InvalidConfig;
+        }
+        if (mutable_self.config.limits.max_memory_mb == 0) {
+            mutable_self.config.limits.max_memory_mb = 1024;
+        }
+        if (mutable_self.config.limits.max_file_descriptors == 0) {
+            mutable_self.config.limits.max_file_descriptors = 65536;
         }
     }
 };
@@ -577,6 +679,12 @@ fn initDefaults(self: *ConfigManager) !void {
             .keepalive_interval_sec = 30,
             .max_message_queue_size = 1000,
             .thread_pool_size = 0,
+            .max_request_line_size = 8192,
+            .max_header_size = 8192,
+            .max_headers = 100,
+            .rate_limit_per_ip = 100,
+            .rate_limit_window_sec = 60,
+            .cors_allowed_origins = try self.allocator.dupe(u8, "*"),
             .backpressure_policy = .drop_newest,
         },
         .jwt_verifier = JWTVerifierConfig{
@@ -584,9 +692,11 @@ fn initDefaults(self: *ConfigManager) !void {
             .timeout_ms = 5000,
             .retry_attempts = 3,
             .cache_ttl_sec = 300,
+            .cache_max_size = 10000,
             .circuit_breaker_threshold = 10,
             .circuit_breaker_timeout_sec = 60,
             .rate_limit_per_sec = 1000,
+            .require_authentication = true,
         },
         .nng = NNGConfig{
             .listen_addresses = &[_][]const u8{},
@@ -705,30 +815,65 @@ fn parseHttpToml(self: *ConfigManager, key: []const u8, value: []const u8) !void
         self.allocator.free(self.config.http.bind_address);
         self.config.http.bind_address = try unquoteDup(self, value);
     }
-    else if (std.mem.eql(u8, key, "max_connections")) self.config.http.max_connections = std.fmt.parseInt(u32, value, 10) catch self.config.http.max_connections
-    else if (std.mem.eql(u8, key, "connection_timeout_sec")) self.config.http.connection_timeout_sec = std.fmt.parseInt(u32, value, 10) catch self.config.http.connection_timeout_sec
-    else if (std.mem.eql(u8, key, "keepalive_interval_sec")) self.config.http.keepalive_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.http.keepalive_interval_sec
-    else if (std.mem.eql(u8, key, "max_message_queue_size")) self.config.http.max_message_queue_size = std.fmt.parseInt(u32, value, 10) catch self.config.http.max_message_queue_size
-    else if (std.mem.eql(u8, key, "thread_pool_size")) self.config.http.thread_pool_size = std.fmt.parseInt(u32, value, 10) catch self.config.http.thread_pool_size
-    else if (std.mem.eql(u8, key, "backpressure_policy")) {
+    else if (std.mem.eql(u8, key, "max_connections")) {
+        self.config.http.max_connections = std.fmt.parseInt(u32, value, 10) catch self.config.http.max_connections;
+    } else if (std.mem.eql(u8, key, "connection_timeout_sec")) {
+        self.config.http.connection_timeout_sec = std.fmt.parseInt(u32, value, 10) catch self.config.http.connection_timeout_sec;
+    } else if (std.mem.eql(u8, key, "keepalive_interval_sec")) {
+        self.config.http.keepalive_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.http.keepalive_interval_sec;
+    } else if (std.mem.eql(u8, key, "max_message_queue_size")) {
+        self.config.http.max_message_queue_size = std.fmt.parseInt(u32, value, 10) catch self.config.http.max_message_queue_size;
+    } else if (std.mem.eql(u8, key, "thread_pool_size")) {
+        self.config.http.thread_pool_size = std.fmt.parseInt(u32, value, 10) catch self.config.http.thread_pool_size;
+    } else if (std.mem.eql(u8, key, "max_request_line_size")) {
+        self.config.http.max_request_line_size = std.fmt.parseInt(u32, value, 10) catch self.config.http.max_request_line_size;
+    } else if (std.mem.eql(u8, key, "max_header_size")) {
+        self.config.http.max_header_size = std.fmt.parseInt(u32, value, 10) catch self.config.http.max_header_size;
+    } else if (std.mem.eql(u8, key, "max_headers")) {
+        self.config.http.max_headers = std.fmt.parseInt(u32, value, 10) catch self.config.http.max_headers;
+    } else if (std.mem.eql(u8, key, "rate_limit_per_ip")) {
+        self.config.http.rate_limit_per_ip = std.fmt.parseInt(u32, value, 10) catch self.config.http.rate_limit_per_ip;
+    } else if (std.mem.eql(u8, key, "rate_limit_window_sec")) {
+        self.config.http.rate_limit_window_sec = std.fmt.parseInt(u32, value, 10) catch self.config.http.rate_limit_window_sec;
+    } else if (std.mem.eql(u8, key, "cors_allowed_origins")) {
+        self.allocator.free(self.config.http.cors_allowed_origins);
+        self.config.http.cors_allowed_origins = try unquoteDup(self, value);
+    } else if (std.mem.eql(u8, key, "backpressure_policy")) {
         const pol = unquoteBorrow(value);
-        if (std.mem.eql(u8, pol, "drop_newest")) self.config.http.backpressure_policy = .drop_newest
-        else if (std.mem.eql(u8, pol, "drop_oldest")) self.config.http.backpressure_policy = .drop_oldest
-        else if (std.mem.eql(u8, pol, "disconnect")) self.config.http.backpressure_policy = .disconnect
-        else self.config.http.backpressure_policy = .drop_newest;
+        if (std.mem.eql(u8, pol, "drop_newest")) {
+            self.config.http.backpressure_policy = .drop_newest;
+        } else if (std.mem.eql(u8, pol, "drop_oldest")) {
+            self.config.http.backpressure_policy = .drop_oldest;
+        } else if (std.mem.eql(u8, pol, "disconnect")) {
+            self.config.http.backpressure_policy = .disconnect;
+        } else {
+            self.config.http.backpressure_policy = .drop_newest;
+        }
     }
+}
 
 fn parseJwtToml(self: *ConfigManager, key: []const u8, value: []const u8) !void {
     if (std.mem.eql(u8, key, "webhook_url")) {
         self.allocator.free(self.config.jwt_verifier.webhook_url);
         self.config.jwt_verifier.webhook_url = try unquoteDup(self, value);
     }
-    else if (std.mem.eql(u8, key, "timeout_ms")) self.config.jwt_verifier.timeout_ms = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.timeout_ms
-    else if (std.mem.eql(u8, key, "retry_attempts")) self.config.jwt_verifier.retry_attempts = std.fmt.parseInt(u8, value, 10) catch self.config.jwt_verifier.retry_attempts
-    else if (std.mem.eql(u8, key, "cache_ttl_sec")) self.config.jwt_verifier.cache_ttl_sec = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.cache_ttl_sec
-    else if (std.mem.eql(u8, key, "circuit_breaker_threshold")) self.config.jwt_verifier.circuit_breaker_threshold = std.fmt.parseInt(u8, value, 10) catch self.config.jwt_verifier.circuit_breaker_threshold
-    else if (std.mem.eql(u8, key, "circuit_breaker_timeout_sec")) self.config.jwt_verifier.circuit_breaker_timeout_sec = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.circuit_breaker_timeout_sec
-    else if (std.mem.eql(u8, key, "rate_limit_per_sec")) self.config.jwt_verifier.rate_limit_per_sec = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.rate_limit_per_sec;
+    else if (std.mem.eql(u8, key, "timeout_ms")) {
+        self.config.jwt_verifier.timeout_ms = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.timeout_ms;
+    } else if (std.mem.eql(u8, key, "retry_attempts")) {
+        self.config.jwt_verifier.retry_attempts = std.fmt.parseInt(u8, value, 10) catch self.config.jwt_verifier.retry_attempts;
+    } else if (std.mem.eql(u8, key, "cache_ttl_sec")) {
+        self.config.jwt_verifier.cache_ttl_sec = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.cache_ttl_sec;
+    } else if (std.mem.eql(u8, key, "cache_max_size")) {
+        self.config.jwt_verifier.cache_max_size = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.cache_max_size;
+    } else if (std.mem.eql(u8, key, "circuit_breaker_threshold")) {
+        self.config.jwt_verifier.circuit_breaker_threshold = std.fmt.parseInt(u8, value, 10) catch self.config.jwt_verifier.circuit_breaker_threshold;
+    } else if (std.mem.eql(u8, key, "circuit_breaker_timeout_sec")) {
+        self.config.jwt_verifier.circuit_breaker_timeout_sec = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.circuit_breaker_timeout_sec;
+    } else if (std.mem.eql(u8, key, "rate_limit_per_sec")) {
+        self.config.jwt_verifier.rate_limit_per_sec = std.fmt.parseInt(u32, value, 10) catch self.config.jwt_verifier.rate_limit_per_sec;
+    } else if (std.mem.eql(u8, key, "require_authentication")) {
+        self.config.jwt_verifier.require_authentication = std.mem.eql(u8, value, "true");
+    }
 }
 
 fn parseNngToml(self: *ConfigManager, key: []const u8, value: []const u8) !void {
@@ -738,28 +883,47 @@ fn parseNngToml(self: *ConfigManager, key: []const u8, value: []const u8) !void 
     } else if (std.mem.eql(u8, key, "peer_addresses")) {
         self.allocator.free(self.config.nng.peer_addresses);
         self.config.nng.peer_addresses = try parseArrayBorrow(self, value);
+    } else if (std.mem.eql(u8, key, "pub_buffer_size")) {
+        self.config.nng.pub_buffer_size = std.fmt.parseInt(u32, value, 10) catch self.config.nng.pub_buffer_size;
+    } else if (std.mem.eql(u8, key, "sub_buffer_size")) {
+        self.config.nng.sub_buffer_size = std.fmt.parseInt(u32, value, 10) catch self.config.nng.sub_buffer_size;
+    } else if (std.mem.eql(u8, key, "reconnect_interval_ms")) {
+        self.config.nng.reconnect_interval_ms = std.fmt.parseInt(u32, value, 10) catch self.config.nng.reconnect_interval_ms;
+    } else if (std.mem.eql(u8, key, "heartbeat_interval_sec")) {
+        self.config.nng.heartbeat_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.nng.heartbeat_interval_sec;
+    } else if (std.mem.eql(u8, key, "message_batch_size")) {
+        self.config.nng.message_batch_size = std.fmt.parseInt(u32, value, 10) catch self.config.nng.message_batch_size;
+    } else if (std.mem.eql(u8, key, "message_batch_timeout_ms")) {
+        self.config.nng.message_batch_timeout_ms = std.fmt.parseInt(u32, value, 10) catch self.config.nng.message_batch_timeout_ms;
     }
-    else if (std.mem.eql(u8, key, "pub_buffer_size")) self.config.nng.pub_buffer_size = std.fmt.parseInt(u32, value, 10) catch self.config.nng.pub_buffer_size;
-    else if (std.mem.eql(u8, key, "sub_buffer_size")) self.config.nng.sub_buffer_size = std.fmt.parseInt(u32, value, 10) catch self.config.nng.sub_buffer_size;
-    else if (std.mem.eql(u8, key, "reconnect_interval_ms")) self.config.nng.reconnect_interval_ms = std.fmt.parseInt(u32, value, 10) catch self.config.nng.reconnect_interval_ms;
-    else if (std.mem.eql(u8, key, "heartbeat_interval_sec")) self.config.nng.heartbeat_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.nng.heartbeat_interval_sec;
-    else if (std.mem.eql(u8, key, "message_batch_size")) self.config.nng.message_batch_size = std.fmt.parseInt(u32, value, 10) catch self.config.nng.message_batch_size;
-    else if (std.mem.eql(u8, key, "message_batch_timeout_ms")) self.config.nng.message_batch_timeout_ms = std.fmt.parseInt(u32, value, 10) catch self.config.nng.message_batch_timeout_ms;
 }
 
 fn parseDistributedStateToml(self: *ConfigManager, key: []const u8, value: []const u8) !void {
-    if (std.mem.eql(u8, key, "gossip_interval_sec")) self.config.distributed_state.gossip_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.gossip_interval_sec
-    else if (std.mem.eql(u8, key, "bloom_filter_capacity")) self.config.distributed_state.bloom_filter_capacity = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.bloom_filter_capacity
-    else if (std.mem.eql(u8, key, "bloom_filter_fpr")) self.config.distributed_state.bloom_filter_fpr = std.fmt.parseFloat(f64, value) catch self.config.distributed_state.bloom_filter_fpr
-    else if (std.mem.eql(u8, key, "vector_clock_cleanup_interval_sec")) self.config.distributed_state.vector_clock_cleanup_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.vector_clock_cleanup_interval_sec
-    else if (std.mem.eql(u8, key, "max_subscription_events")) self.config.distributed_state.max_subscription_events = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.max_subscription_events
-    else if (std.mem.eql(u8, key, "merkle_tree_rebuild_threshold")) self.config.distributed_state.merkle_tree_rebuild_threshold = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.merkle_tree_rebuild_threshold
-    else if (std.mem.eql(u8, key, "peer_timeout_sec")) self.config.distributed_state.peer_timeout_sec = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.peer_timeout_sec;
+    if (std.mem.eql(u8, key, "gossip_interval_sec")) {
+        self.config.distributed_state.gossip_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.gossip_interval_sec;
+    } else if (std.mem.eql(u8, key, "bloom_filter_capacity")) {
+        self.config.distributed_state.bloom_filter_capacity = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.bloom_filter_capacity;
+    } else if (std.mem.eql(u8, key, "bloom_filter_fpr")) {
+        self.config.distributed_state.bloom_filter_fpr = std.fmt.parseFloat(f64, value) catch self.config.distributed_state.bloom_filter_fpr;
+    } else if (std.mem.eql(u8, key, "vector_clock_cleanup_interval_sec")) {
+        self.config.distributed_state.vector_clock_cleanup_interval_sec = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.vector_clock_cleanup_interval_sec;
+    } else if (std.mem.eql(u8, key, "max_subscription_events")) {
+        self.config.distributed_state.max_subscription_events = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.max_subscription_events;
+    } else if (std.mem.eql(u8, key, "merkle_tree_rebuild_threshold")) {
+        self.config.distributed_state.merkle_tree_rebuild_threshold = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.merkle_tree_rebuild_threshold;
+    } else if (std.mem.eql(u8, key, "peer_timeout_sec")) {
+        self.config.distributed_state.peer_timeout_sec = std.fmt.parseInt(u32, value, 10) catch self.config.distributed_state.peer_timeout_sec;
+    }
 }
 
 fn parseLimitsToml(self: *ConfigManager, key: []const u8, value: []const u8) !void {
-    if (std.mem.eql(u8, key, "max_memory_mb")) self.config.limits.max_memory_mb = std.fmt.parseInt(u32, value, 10) catch self.config.limits.max_memory_mb
-    else if (std.mem.eql(u8, key, "max_cpu_percent")) self.config.limits.max_cpu_percent = std.fmt.parseInt(u8, value, 10) catch self.config.limits.max_cpu_percent
-    else if (std.mem.eql(u8, key, "max_network_mbps")) self.config.limits.max_network_mbps = std.fmt.parseInt(u32, value, 10) catch self.config.limits.max_network_mbps
-    else if (std.mem.eql(u8, key, "max_file_descriptors")) self.config.limits.max_file_descriptors = std.fmt.parseInt(u32, value, 10) catch self.config.limits.max_file_descriptors;
+    if (std.mem.eql(u8, key, "max_memory_mb")) {
+        self.config.limits.max_memory_mb = std.fmt.parseInt(u32, value, 10) catch self.config.limits.max_memory_mb;
+    } else if (std.mem.eql(u8, key, "max_cpu_percent")) {
+        self.config.limits.max_cpu_percent = std.fmt.parseInt(u8, value, 10) catch self.config.limits.max_cpu_percent;
+    } else if (std.mem.eql(u8, key, "max_network_mbps")) {
+        self.config.limits.max_network_mbps = std.fmt.parseInt(u32, value, 10) catch self.config.limits.max_network_mbps;
+    } else if (std.mem.eql(u8, key, "max_file_descriptors")) {
+        self.config.limits.max_file_descriptors = std.fmt.parseInt(u32, value, 10) catch self.config.limits.max_file_descriptors;
+    }
 }

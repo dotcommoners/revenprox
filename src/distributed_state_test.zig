@@ -15,7 +15,7 @@ test "distributed state basic functionality" {
     try config_manager.loadFromFile("config/proxy.yaml");
 
     // Initialize distributed state
-    var state = distributed_state.DistributedState.init(allocator, config_manager);
+    var state = try distributed_state.DistributedState.init(allocator, config_manager);
     defer state.deinit();
 
     // Test basic initialization
@@ -35,7 +35,7 @@ test "distributed state init and deinit" {
     try config_manager.loadFromFile("config/proxy.yaml");
 
     // Initialize distributed state
-    var state = distributed_state.DistributedState.init(allocator, config_manager);
+    var state = try distributed_state.DistributedState.init(allocator, config_manager);
     defer state.deinit();
 
     // Test that initialization worked

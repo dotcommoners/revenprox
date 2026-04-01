@@ -18,7 +18,7 @@ pub const Connection = struct {
     jwt_hash: [32]u8,
     created_at: i64,
     last_activity: i64,
-    message_queue: RingBuffer(SSEEvent),
+    message_queue: RingBuffer,
     state: ConnectionState,
     // Additional connection metadata
     user_agent: []const u8,
@@ -48,9 +48,9 @@ pub const Connection = struct {
         connection_timeout_sec: u32,
         keepalive_interval_sec: u32,
         thread_pool_size: u32,
-    ) Connection {
+    ) !Connection {
         const now = std.time.timestamp();
-        const message_queue = RingBuffer(SSEEvent).init(allocator, max_message_queue_size);
+        const message_queue = try RingBuffer.init(allocator, max_message_queue_size);
         
         return Connection{
             .id = id,
@@ -75,7 +75,7 @@ pub const Connection = struct {
     }
 
     pub fn deinit(self: *Connection, allocator: std.mem.Allocator) void {
-        self.message_queue.deinit(allocator);
+        self.message_queue.deinit();
         allocator.free(self.user_agent);
         allocator.free(self.remote_address);
     }
@@ -90,10 +90,10 @@ pub const RingBuffer = struct {
     count: usize,
     allocator: std.mem.Allocator,
 
-    pub fn init(allocator: std.mem.Allocator, capacity: usize) RingBuffer {
-        const buffer = allocator.alloc(SSEEvent, capacity) catch unreachable;
+    pub fn init(allocator: std.mem.Allocator, capacity: usize) !RingBuffer {
+        const buffer = try allocator.alloc(SSEEvent, capacity);
         @memset(buffer, undefined);
-        
+
         return RingBuffer{
             .buffer = buffer,
             .capacity = capacity,
@@ -362,11 +362,11 @@ pub const ConnectionPool = struct {
         }
 
         // Add to new topic subscribers
-        const subscribers = try self.topic_subscribers.getOrPutValue(topic, std.ArrayList(u64).init(self.allocator));
+        const subscribers = try self.topic_subscribers.getOrPut(topic);
         if (!subscribers.found_existing) {
-            subscribers.value_ptr.* = std.ArrayList(u64).init(self.allocator);
+            subscribers.value_ptr.* = .empty;
         }
-        try subscribers.value_ptr.append(conn_id);
+        try subscribers.value_ptr.append(self.allocator, conn_id);
 
         std.debug.print("Connection {} subscribed to topic: {any}\n", .{ conn_id, topic });
     }

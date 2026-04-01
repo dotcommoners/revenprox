@@ -1,0 +1,70 @@
+site_name: RevenProx SSE Proxy
+site_description: High-performance Server-Sent Events proxy with JWT authentication and distributed state
+site_author: RevenProx Team
+repo_url: https://github.com/revenprox/revenprox
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - attr_list
+  - md_in_html
+
+nav:
+  - Home: index.md
+  - Getting Started:
+    - Installation: getting-started/installation.md
+    - Quick Start: getting-started/quickstart.md
+    - Basic Concepts: getting-started/concepts.md
+  - Configuration:
+    - Overview: configuration/overview.md
+    - HTTP Server: configuration/http-server.md
+    - JWT Authentication: configuration/jwt-auth.md
+    - Distributed State: configuration/distributed-state.md
+    - Resource Limits: configuration/limits.md
+  - API Reference:
+    - SSE Endpoints: api/sse-endpoints.md
+    - Authentication: api/authentication.md
+    - Topics: api/topics.md
+  - Operations:
+    - Deployment: operations/deployment.md
+    - Monitoring: operations/monitoring.md
+    - Troubleshooting: operations/troubleshooting.md
+  - Architecture:
+    - Overview: architecture/overview.md
+    - Connection Management: architecture/connections.md
+    - Message Routing: architecture/routing.md
