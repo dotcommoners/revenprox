@@ -1,16 +1,59 @@
-# SSE Proxy System
+# RevenProx
 
-A horizontally scalable Server-Sent Events (SSE) proxy system with distributed state management.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Zig](https://img.shields.io/badge/Zig-0.15.1+-orange.svg)](https://ziglang.org/)
+[![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
+[![Docker](https://img.shields.io/badge/docker-ready-2496ED.svg?logo=docker)](Dockerfile)
 
-## Overview
+**A high-performance, horizontally scalable Server-Sent Events proxy built in Zig for real-time event streaming at scale.**
 
-This system implements a high-performance SSE proxy with the following key features:
+RevenProx delivers SSE connections to millions of concurrent clients with JWT authentication, distributed state synchronization via NNG mesh topology, and topic-based message routing.
 
-- Horizontal scalability supporting 10M+ concurrent connections across 100+ proxy instances
-- Brokerless design using NNG mesh topology
-- Topic-based routing with UUID-based topics
-- Strong consistency with conflict resolution for subscription state
-- High availability with fault-tolerant design
+## Features
+
+- **Massive Scale** - Designed for 10M+ concurrent connections across 100+ proxy instances
+- **Brokerless Architecture** - No central message broker; fully distributed using NNG mesh
+- **Topic-Based Routing** - UUID-based topics for efficient, targeted event delivery
+- **JWT Authentication** - Secure webhook-based token verification with caching and circuit breaker
+- **Built in Zig** - Maximum performance with minimal memory footprint
+- **Production Ready** - Rate limiting, connection pooling, graceful shutdown, observability
+
+## Quick Start
+
+### Prerequisites
+
+- Linux (kernel 4.x+)
+- Zig 0.15.1+
+- NNG library (libnng-dev)
+
+### Installation
+
+```bash
+# Clone the repository
+git clone https://github.com/dipankardas011/revenprox.git
+cd revenprox
+
+# Install dependencies and build
+./install.sh
+
+# Or build manually
+zig build -Doptimize=ReleaseSafe
+```
+
+### Run the Proxy
+
+```bash
+# Start with default configuration
+./zig-out/bin/sse-proxy --config config/proxy.toml
+```
+
+### Connect a Client
+
+```bash
+# Subscribe to events on a topic
+curl -N "http://localhost:8080/events/my-topic" \
+  -H "Authorization: Bearer <jwt-token>"
+```
 
 ## Architecture
 
@@ -22,63 +65,91 @@ This system implements a high-performance SSE proxy with the following key featu
           │                      │                      │
           └──────────────────────┼──────────────────────┘
                                  │
-                    ┌─────────────┴───────────────┐
-                    │    Distributed State       │
-                    │  (Bloom + Merkle + Vector)  │
-                    └─────────────┬───────────────┘
-                                  │
-                    ┌─────────────┴───────────────┐
-                    │      NNG Topic Router      │
-                    │    (PUB/SUB with topics)   │
-                    └─────────────────────────────┘
+                    ┌────────────┴────────────┐
+                    │   Distributed State     │
+                    │ (Bloom + Merkle + Vector)│
+                    └────────────┬────────────┘
+                                 │
+                    ┌────────────┴────────────┐
+                    │    NNG Topic Router     │
+                    │   (PUB/SUB with topics) │
+                    └─────────────────────────┘
 ```
 
 ## Documentation
 
-Complete documentation has been created for all components of the system:
+RevenProx has two documentation sets for different audiences:
 
-### Component Documentation
-- [HTTP Server](docs/components/http_server.md)
-- [Connection Pool Manager](docs/components/connection_pool.md)
-- [JWT Verification Service](docs/components/jwt_verifier.md)
-- [NNG Topic Router](docs/components/nng_topic_router.md)
-- [Distributed State Manager](docs/components/distributed_state.md)
-- [Configuration Manager](docs/components/config_manager.md)
-- [Observability & Metrics](docs/components/metrics.md)
-- [Supporting Data Structures](docs/components/data_structures.md)
+| Documentation | Location | Audience | Description |
+|---------------|----------|----------|-------------|
+| **User Guide** | [`documentation/`](documentation/) | Operators & Developers | Installation, configuration, API reference, deployment guides |
+| **Technical Specs** | [`docs/`](docs/) | Contributors | Internal architecture, protocols, component specifications |
 
-### Protocol Documentation
-- [SSE Client Protocol](docs/protocols/sse_protocol.md)
-- [NNG Mesh Protocol](docs/protocols/nng_protocol.md)
-- [Gossip Protocol](docs/protocols/gossip_protocol.md)
+### User Guide
 
-### Deployment Documentation
-- [Binary Structure](docs/deployment/binary_structure.md)
-- [Container Image](docs/deployment/container.md)
-- [Kubernetes Deployment](docs/deployment/kubernetes.md)
-- [Configuration Management](docs/deployment/configuration.md)
-- [Monitoring Integration](docs/deployment/monitoring.md)
-- [Build System](docs/deployment/build_system.md)
+The user-facing documentation covers everything needed to deploy and operate RevenProx:
 
-### Testing Documentation
-- [Testing Strategies](docs/testing.md)
+- [Installation](documentation/docs/getting-started/installation.md)
+- [Quick Start](documentation/docs/getting-started/quickstart.md)
+- [Configuration](documentation/docs/configuration/overview.md)
+- [API Reference](documentation/docs/api/sse-endpoints.md)
+- [Deployment](documentation/docs/operations/deployment.md)
+- [Monitoring](documentation/docs/operations/monitoring.md)
 
-### Implementation Resources
-- [Detailed Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
-- [Documentation Summary](docs/SUMMARY.md)
+To serve the documentation locally:
 
-## Quick Start
+```bash
+cd documentation && mkdocs serve
+```
 
-All documentation is now complete and ready for implementation. To begin implementation:
+### Technical Specifications
 
-1. Review the [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
-2. Follow the component documentation to implement each piece
-3. Refer to deployment guides for packaging and deployment
-4. Use testing documentation to validate implementation
+The internal documentation provides deep technical details for contributors:
 
-## Status
+- [Component Specifications](docs/components/) - HTTP server, connection pool, JWT verifier, etc.
+- [Protocol Specifications](docs/protocols/) - SSE, NNG mesh, gossip protocols
+- [Deployment Specifications](docs/deployment/) - Container, Kubernetes, monitoring
 
-✅ **Documentation Phase Complete**
-⬜ **Implementation Phase Pending**
+## Configuration
 
-The documentation provides a comprehensive blueprint for implementing all components of the SSE Proxy System according to the original specifications.
+RevenProx uses TOML configuration:
+
+```toml
+proxy_id = "proxy-1"
+log_level = "info"
+
+[http]
+bind_address = "0.0.0.0:8080"
+max_connections = 10000
+
+[jwt_verifier]
+webhook_url = "http://auth-server/verify"
+require_authentication = true
+
+[limits]
+max_memory_mb = 1024
+```
+
+See [Configuration Overview](documentation/docs/configuration/overview.md) for all options.
+
+## Docker
+
+```bash
+# Build the image
+docker build -t revenprox:latest .
+
+# Run with Docker Compose
+docker-compose up
+```
+
+## Development Status
+
+RevenProx is under active development. Core infrastructure is implemented and functional. See the [documentation](documentation/) for current capabilities and roadmap.
+
+## Contributing
+
+Contributions are welcome. Please review the [technical specifications](docs/) before submitting changes.
+
+## License
+
+MIT License - see [LICENSE](LICENSE) for details.
