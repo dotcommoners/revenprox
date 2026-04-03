@@ -1,7 +1,8 @@
 site_name: RevenProx SSE Proxy
 site_description: High-performance Server-Sent Events proxy with JWT authentication and distributed state
 site_author: RevenProx Team
-repo_url: https://github.com/revenprox/revenprox
+site_url: https://docs.dotcommoners.com/revenprox
+repo_url: https://github.com/dotcommoners/revenprox
 
 theme:
   name: material

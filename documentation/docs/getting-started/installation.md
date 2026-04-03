@@ -52,7 +52,7 @@ source ~/.bashrc
 
 ```bash
 # Clone the repository
-git clone https://github.com/revenprox/revenprox.git
+git clone https://github.com/dotcommoners/revenprox.git
 cd revenprox
 
 # Build release binary
@@ -78,7 +78,7 @@ Pre-built binaries are available for Linux x86_64:
 
 ```bash
 # Download latest release
-curl -LO https://github.com/revenprox/revenprox/releases/latest/download/sse-proxy-linux-x86_64.tar.gz
+curl -LO https://github.com/dotcommoners/revenprox/releases/latest/download/sse-proxy-linux-x86_64.tar.gz
 
 # Extract
 tar xzf sse-proxy-linux-x86_64.tar.gz

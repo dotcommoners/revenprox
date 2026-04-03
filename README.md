@@ -30,7 +30,7 @@ RevenProx delivers SSE connections to millions of concurrent clients with JWT au
 
 ```bash
 # Clone the repository
-git clone https://github.com/dipankardas011/revenprox.git
+git clone https://github.com/dotcommoners/revenprox.git
 cd revenprox
 
 # Install dependencies and build
