@@ -4,8 +4,12 @@
 [![Zig](https://img.shields.io/badge/Zig-0.15.1+-orange.svg)](https://ziglang.org/)
 [![Build Status](https://img.shields.io/badge/build-passing-brightgreen.svg)]()
 [![Docker](https://img.shields.io/badge/docker-ready-2496ED.svg?logo=docker)](Dockerfile)
+[![Website](https://img.shields.io/badge/website-revenprox-f7a41d.svg)](https://docs.dotcommoners.com/revenprox/)
+[![Documentation](https://img.shields.io/badge/docs-online-brightgreen.svg)](https://docs.dotcommoners.com/revenprox/)
 
-**A high-performance, horizontally scalable Server-Sent Events proxy built in Zig for real-time event streaming at scale.**
+**A high-performance, horizontally scalable Server-Sent Events (SSE) proxy built in Zig for real-time event streaming at scale.**
+
+> Website: **[docs.dotcommoners.com/revenprox](https://docs.dotcommoners.com/revenprox/)** · Part of **[dotcommoners](https://www.dotcommoners.com)** — open-source infrastructure for the commons.
 
 RevenProx delivers SSE connections to millions of concurrent clients with JWT authentication, distributed state synchronization via NNG mesh topology, and topic-based message routing.
 
@@ -150,6 +154,25 @@ RevenProx is under active development. Core infrastructure is implemented and fu
 
 Contributions are welcome. Please review the [technical specifications](docs/) before submitting changes.
 
+## About dotcommoners
+
+RevenProx is built by **[dotcommoners](https://www.dotcommoners.com)** — open-source, self-hostable infrastructure for the commons. Explore the rest of the stack:
+
+- **[Machineuse](https://github.com/dotcommoners/machineuse)** — distributed container management for browser automation at scale.
+- **[All projects &amp; docs](https://www.dotcommoners.com)** · **[Documentation](https://docs.dotcommoners.com/revenprox/)**
+
+Questions or ideas? Reach us at **contact@dotcommoners.com**.
+
 ## License
 
-MIT License - see [LICENSE](LICENSE) for details.
+MIT License — see [LICENSE](LICENSE) for details.
+
+---
+
+<p align="center">
+  <a href="https://docs.dotcommoners.com/revenprox/">Website</a> •
+  <a href="https://docs.dotcommoners.com/revenprox/">Documentation</a> •
+  <a href="https://github.com/dotcommoners/revenprox">GitHub</a> •
+  <a href="https://github.com/dotcommoners/revenprox/issues">Issues</a> •
+  <a href="https://www.dotcommoners.com">dotcommoners</a>
+</p>
