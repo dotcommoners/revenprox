@@ -154,6 +154,12 @@ RevenProx is under active development. Core infrastructure is implemented and fu
 
 Contributions are welcome. Please review the [technical specifications](docs/) before submitting changes.
 
+### Releasing
+
+1. Add a `## [X.Y.Z] - YYYY-MM-DD` section to [CHANGELOG.md](CHANGELOG.md), moving the entries from `[Unreleased]`.
+2. Tag the commit `vX.Y.Z` and push the tag (`git tag vX.Y.Z && git push origin vX.Y.Z`).
+3. The release workflow creates the GitHub Release with that changelog section as its notes. It fails if the section is missing.
+
 ## About dotcommoners
 
 RevenProx is built by **[dotcommoners](https://www.dotcommoners.com)** — open-source, self-hostable infrastructure for the commons. Explore the rest of the stack:
