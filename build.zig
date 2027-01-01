@@ -38,6 +38,14 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run unit tests");
     test_step.dependOn(&run_unit_tests.step);
 
+    // A missing path must fail even with config/proxy.toml in the working directory.
+    const missing_path = b.addRunArtifact(exe);
+    missing_path.setCwd(b.path("."));
+    missing_path.addArg("--config");
+    missing_path.addCheck(.{ .expect_stderr_match = "Usage: sse-proxy" });
+    missing_path.expectExitCode(2);
+    test_step.dependOn(&missing_path.step);
+
     // Optional extended tests from tests/ directory (enable with -Dext_tests=true)
     const ext_tests = b.option(bool, "ext_tests", "Run extended tests in tests/ directory") orelse false;
     if (ext_tests) {

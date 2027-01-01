@@ -9,19 +9,59 @@ const MetricsCollector = @import("metrics.zig").MetricsCollector;
 const NNGWrapper = @import("nng_wrapper.zig").NNGWrapper;
 const DistributedState = @import("distributed_state.zig").DistributedState;
 
+const usage = "Usage: sse-proxy [--config PATH] [--help]\n";
+
+const Args = struct {
+    config_path: []const u8,
+    help: bool,
+};
+
+fn parseArgs(args: []const []const u8) !Args {
+    var config_path: ?[]const u8 = null;
+    var help = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--help")) {
+            help = true;
+        } else if (std.mem.eql(u8, arg, "--config")) {
+            i += 1;
+            if (config_path != null or i == args.len) return error.InvalidArguments;
+            const path = args[i];
+            if (path.len == 0 or path[0] == '-') return error.InvalidArguments;
+            config_path = path;
+        } else {
+            return error.InvalidArguments;
+        }
+    }
+
+    return .{ .config_path = config_path orelse "config/proxy.toml", .help = help };
+}
+
 // Main application entry point
-pub fn main() anyerror!void {
+pub fn main() !u8 {
     // Initialize allocator
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
+
+    const argv = try std.process.argsAlloc(allocator);
+    defer std.process.argsFree(allocator, argv);
+    const args = parseArgs(argv[1..]) catch {
+        try std.fs.File.stderr().writeAll(usage);
+        return 2;
+    };
+    if (args.help) {
+        try std.fs.File.stdout().writeAll(usage);
+        return 0;
+    }
 
     // Initialize configuration manager
     var config_manager = ConfigManager.init(allocator);
     defer config_manager.deinit();
     
     // Load configuration
-    try config_manager.loadFromFile("config/proxy.toml");
+    try config_manager.loadFromFile(args.config_path);
     
     // Validate configuration
     try config_manager.validate();
@@ -120,6 +160,34 @@ pub fn main() anyerror!void {
     
     // TODO: Initialize all other components
     // TODO: Start main event loop
+    return 0;
+}
+
+test "parseArgs defaults to config/proxy.toml" {
+    const args = try parseArgs(&.{});
+    try std.testing.expectEqualStrings("config/proxy.toml", args.config_path);
+    try std.testing.expect(!args.help);
+}
+
+test "parseArgs uses the supplied config path" {
+    const args = try parseArgs(&.{ "--config", "x.toml" });
+    try std.testing.expectEqualStrings("x.toml", args.config_path);
+}
+
+test "parseArgs recognizes help" {
+    try std.testing.expect((try parseArgs(&.{"--help"})).help);
+    try std.testing.expect((try parseArgs(&.{ "--config", "x.toml", "--help" })).help);
+}
+
+test "parseArgs rejects missing paths and invalid arguments" {
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{"--config"}));
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{ "--config", "" }));
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{ "--config", "--help" }));
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{ "--config", "-x" }));
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{"--unknown"}));
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{"x.toml"}));
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{ "--config", "x.toml", "--unknown" }));
+    try std.testing.expectError(error.InvalidArguments, parseArgs(&.{ "--config", "x.toml", "--config", "y.toml" }));
 }
 
 // Simple test to verify our testing framework works
