@@ -4,11 +4,16 @@ RevenProx is configured using a TOML file. This page provides an overview of all
 
 ## Configuration File
 
-By default, RevenProx looks for `config/proxy.toml`. Override with:
+By default, RevenProx reads `config/proxy.toml` relative to the working directory.
+Use `--config PATH` to select a different TOML file:
 
 ```bash
 ./sse-proxy --config /path/to/config.toml
 ```
+
+If you specify a path, RevenProx reads only that file. A missing path after
+`--config` or an unknown option prints usage and exits with status 2.
+Run `./sse-proxy --help` to see usage without loading a configuration file.
 
 ## Complete Example
 

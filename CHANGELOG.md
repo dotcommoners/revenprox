@@ -18,4 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dockerfile, Docker Compose file and Kubernetes manifest (`deploy/kubernetes`).
 - Documentation site (`documentation/`) and design notes (`docs/`).
 
+### Fixed
+
+- `sse-proxy --config PATH` now loads PATH instead of always reading `config/proxy.toml` (#10).
+
 [Unreleased]: https://github.com/dotcommoners/revenprox/commits/main
